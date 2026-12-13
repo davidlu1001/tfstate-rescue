@@ -146,7 +146,9 @@ def test_full_rescue_against_a_real_binary(tmp_path: Path, monkeypatch: pytest.M
 
     res = rescue("verify", "p.baseline")
     assert "verify: 0 planned change(s), 11 addresses in state" in res.output, res.output
-    assert "2 root output(s)" in res.output
+    # `pet` is missing from the rebuilt state. `db_password` is not: terraform import
+    # writes back the outputs it can already evaluate from what it imported.
+    assert "1 root output(s)" in res.output, res.output[-600:]
 
     # Undo works on a real backend: put the state from before the last inject back, see
     # verify complain, then return to the finished state.
