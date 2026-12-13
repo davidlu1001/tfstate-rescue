@@ -71,7 +71,7 @@ def runner() -> CliRunner:
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     """On GitHub Actions, surface each failure as an annotation on the run."""
     if report.failed and os.environ.get("GITHUB_ACTIONS"):
-        text = str(report.longrepr)[-6000:]
+        text = str(report.longrepr)[-3000:]  # the assertion detail is at the end
         for raw, enc in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
             text = text.replace(raw, enc)
         sys.__stdout__.write(f"\n::error title={report.nodeid}::{text}\n")
