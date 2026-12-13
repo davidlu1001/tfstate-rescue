@@ -1,0 +1,24 @@
+name = "azure"
+description = "azurerm, azapi, azuread and Azure Verified Modules (AVM)"
+status = "battle-tested: azurerm 4.x + azapi 2.x + AVM (AKS, PostgreSQL Flexible, Key Vault, Storage, ACR)"
+
+providers = ["hashicorp/azurerm", "azure/azapi", "hashicorp/azuread", "aztfmod/azurecaf", "azure/modtm"]
+type_prefixes = ["azurerm_", "azapi_", "azuread_", "azurecaf_"]
+
+state_only = ["azurecaf_name", "modtm_telemetry"]
+inject = ["azapi_update_resource"]
+critical = [
+  "azurerm_key_vault",
+  "azurerm_key_vault_key",
+  "azurerm_key_vault_secret",
+  "azurerm_postgresql_flexible_server",
+  "azurerm_mysql_flexible_server",
+  "azurerm_mssql_server",
+  "azurerm_mssql_database",
+  "azurerm_cosmosdb_account",
+  "azurerm_redis_cache",
+  "azurerm_kubernetes_cluster",
+]
+
+# azurerm IDs are almost always the import IDs, so nothing is listed here.
+[import_ids]

@@ -1,0 +1,6 @@
+{"format_version":"1.2","resource_changes":[
+ {"address":"module.aks.terraform_data.kubernetes_version_keeper","module_address":"module.aks","type":"terraform_data","name":"kubernetes_version_keeper","provider_name":"terraform.io/builtin/terraform",
+  "change":{"actions":["create"],"before":null,"after":{"input":null,"triggers_replace":"1.35"}}},
+ {"address":"module.aks.azapi_update_resource.aks_cluster_post_create[0]","module_address":"module.aks","type":"azapi_update_resource","name":"aks_cluster_post_create","index":0,"provider_name":"registry.terraform.io/azure/azapi",
+  "change":{"actions":["create"],"before":null,"after":{"type":"Microsoft.ContainerService/managedClusters@2024-02-01","resource_id":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-demo/providers/Microsoft.ContainerService/managedClusters/aks-demo","body":{"properties":{"kubernetesVersion":"1.35"}}}}}
+]}

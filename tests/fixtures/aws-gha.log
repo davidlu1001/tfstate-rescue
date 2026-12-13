@@ -1,0 +1,9 @@
+2026-11-19T01:02:03.1234567Z module.vpc.aws_vpc.this[0]: Refreshing state... [id=vpc-0a1b2c3d]
+2026-11-19T01:02:03.1234567Z module.vpc.aws_route_table_association.private[0]: Refreshing state... [id=rtbassoc-0abc]
+2026-11-19T01:02:03.1234567Z aws_iam_role_policy_attachment.ssm: Refreshing state... [id=app-role-20260101000000000000000001]
+2026-11-19T01:02:03.1234567Z aws_db_instance.main: Refreshing state... [id=db-ABCDEFGHIJ]
+2026-11-19T01:02:03.1234567Z random_password.db: Refreshing state... [id=none]
+2026-11-19T01:02:03.1234567Z null_resource.bootstrap: Refreshing state... [id=1234567890]
+2026-11-19T01:02:03.1234567Z tls_private_key.deploy: Refreshing state... [id=f00dfeed]
+2026-11-19T01:02:03.1234567Z aws_s3_bucket.logs: Refreshing state... [id=demo-logs-bucket]
+2026-11-19T01:02:03.1234567Z   # aws_db_instance.main will be updated in-place

@@ -1,0 +1,4 @@
+{"format_version":"1.2","resource_changes":[
+{"address":"module.kv.azurerm_key_vault.this","type":"azurerm_key_vault","name":"this","provider_name":"registry.terraform.io/hashicorp/azurerm","change":{"actions":["update"],"before":{},"after":{}}},
+{"address":"module.vpc.aws_vpc.this","type":"aws_vpc","name":"this","provider_name":"registry.terraform.io/hashicorp/aws","change":{"actions":["delete","create"],"before":{},"after":{}}},
+{"address":"module.st.azurerm_storage_account.other","type":"azurerm_storage_account","name":"other","provider_name":"registry.terraform.io/hashicorp/azurerm","change":{"actions":["create"],"before":null,"after":{}}}]}

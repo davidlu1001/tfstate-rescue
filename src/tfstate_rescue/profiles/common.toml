@@ -1,0 +1,23 @@
+# Provider-neutral rules, always loaded. Entries are resource type names (glob patterns allowed).
+name = "common"
+description = "Built-in and utility providers (terraform, null, random, time, tls, local, helm, kubernetes)"
+
+# Exist only in Terraform state; a planned "create" is harmless and allowed by verify.
+state_only = ["time_sleep", "local_file", "local_sensitive_file"]
+
+# Cannot be imported, but can be rebuilt in state from the plan plus the original ID.
+inject = ["terraform_data", "null_resource"]
+
+# The import ID is the secret value itself -> `tfstate-rescue secret`.
+secret = ["random_password", "random_string"]
+
+# Cannot be imported at all; recreating changes the value.
+no_import = ["tls_private_key"]
+
+# Any planned action is a STOP (an update the old plan also had is a REVIEW).
+critical = ["random_password", "tls_private_key"]
+
+# State ID differs from the import ID: `gen` moves these to <prefix>.manual.tsv.
+[import_ids]
+helm_release = "<namespace>/<release-name>"
+kubernetes_manifest = "apiVersion=<v>,kind=<kind>,namespace=<ns>,name=<name>"

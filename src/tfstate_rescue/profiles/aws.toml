@@ -1,0 +1,39 @@
+name = "aws"
+description = "hashicorp/aws"
+status = "early: rules follow the provider docs; real-world reports welcome"
+
+providers = ["hashicorp/aws"]
+type_prefixes = ["aws_"]
+
+critical = [
+  "aws_db_instance",
+  "aws_rds_cluster",
+  "aws_rds_cluster_instance",
+  "aws_dynamodb_table",
+  "aws_s3_bucket",
+  "aws_efs_file_system",
+  "aws_elasticache_replication_group",
+  "aws_kms_key",
+  "aws_secretsmanager_secret",
+  "aws_secretsmanager_secret_version",
+  "aws_eks_cluster",
+  "aws_route53_zone",
+]
+
+# The state ID of these types is NOT the import ID. Check the docs of your provider version.
+[import_ids]
+aws_iam_role_policy_attachment = "<role-name>/<policy-arn>"
+aws_iam_user_policy_attachment = "<user-name>/<policy-arn>"
+aws_iam_group_policy_attachment = "<group-name>/<policy-arn>"
+aws_route_table_association = "<subnet-id>/<route-table-id>  (or <gateway-id>/<route-table-id>)"
+aws_route = "<route-table-id>_<destination-cidr>"
+aws_security_group_rule = "<sg-id>_<ingress|egress>_<protocol>_<from-port>_<to-port>_<source>"
+aws_lambda_permission = "<function-name>/<statement-id>"
+aws_ecs_service = "<cluster-name>/<service-name>"
+aws_volume_attachment = "<device-name>:<volume-id>:<instance-id>"
+aws_api_gateway_resource = "<rest-api-id>/<resource-id>"
+aws_api_gateway_method = "<rest-api-id>/<resource-id>/<http-method>"
+aws_api_gateway_integration = "<rest-api-id>/<resource-id>/<http-method>"
+aws_cloudwatch_log_subscription_filter = "<log-group-name>|<filter-name>"
+aws_autoscaling_attachment = "not importable - a re-create is usually harmless; review the plan"
+aws_lb_target_group_attachment = "older provider versions cannot import - check yours"

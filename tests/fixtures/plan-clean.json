@@ -1,0 +1,4 @@
+{"format_version":"1.2","resource_changes":[
+{"address":"module.st.azurerm_storage_account.this","type":"azurerm_storage_account","name":"this","provider_name":"registry.terraform.io/hashicorp/azurerm","change":{"actions":["update"],"before":{"a":1},"after":{"a":2}}},
+{"address":"module.caf.azurecaf_name.st","type":"azurecaf_name","name":"st","provider_name":"registry.terraform.io/aztfmod/azurecaf","change":{"actions":["create"],"before":null,"after":{}}},
+{"address":"module.rg.azurerm_resource_group.this","type":"azurerm_resource_group","name":"this","provider_name":"registry.terraform.io/hashicorp/azurerm","change":{"actions":["no-op"],"before":{},"after":{}}}]}
