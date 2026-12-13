@@ -1,6 +1,6 @@
 [project]
 name = "tfstate-rescue"
-version = "0.1.0"
+version = "0.2.0"
 description = "Rebuild a lost or corrupted Terraform state by importing what already exists - read-only towards your cloud."
 readme = "README.md"
 license = "MIT"

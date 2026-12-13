@@ -1,6 +1,7 @@
 # Provider-neutral rules, always loaded. Entries are resource type names (glob patterns allowed).
 name = "common"
 description = "Built-in and utility providers (terraform, null, random, time, tls, local, helm, kubernetes)"
+status = "exercised by the CI rescue against real terraform and tofu"
 
 # Exist only in Terraform state; a planned "create" is harmless and allowed by verify.
 state_only = ["time_sleep", "local_file", "local_sensitive_file"]

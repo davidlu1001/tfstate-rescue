@@ -667,7 +667,7 @@ def doctor(ctx: typer.Context) -> None:
     t.add_row("profiles", ", ".join(s.rules(state_addrs).names))
     names = [v for v in CREDENTIAL_VARS if os.environ.get(v)]
     names += sorted(v for v in os.environ if v.startswith("TF_VAR_"))
-    t.add_row("credential vars", ", ".join(names) or "none set (fine if you use az login / SSO)")
+    t.add_row("env (names only)", ", ".join(names) or "no credential variables set")
     t.add_row("private dir", f"{s.ws.ensure()} (0700)")
     out.print(t)
     if backend.startswith("local"):

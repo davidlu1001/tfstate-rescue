@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.2.0 - 2026-12-13
+
+Review pass, and the first version tested against real binaries.
+
+### Fixed
+- `import` / `secret`: an import ID that starts with `-` (possible for a generated
+  password) was read as a flag by OpenTofu. Option parsing now ends before the address.
+- `fix` wrote `null` for a mistyped or not-yet-known attribute, which can make a state
+  unreadable. Such keys are now refused.
+- `inject` wrote schema version 0 when the provider schema was unavailable, and wrote
+  `null` for inputs that were unknown in the plan. Both are now refused.
+- `--chdir` with a relative `--dir` handed Terraform a plan path it could not find.
+- `random_string` was treated as a secret; its ID in the log is its value, so it now
+  imports like any other resource.
+- A failed state snapshot aborted the whole import run.
+- `aws_db_instance`: with AWS provider v5+ the state ID is not the import ID; it now
+  goes to the manual list. More AWS import ID formats, checked against the provider docs.
+- azapi child resources got the resource group as `parent_id`.
+
+### Added
+- `gen` reads apply logs: IDs of resources the run created, minus what it destroyed;
+  changes the log applied are dropped from the baseline.
+- `inject` is resumable: resources that wait for a dependency are left for the next run
+  (exit 3). Covers `null_resource` and `random_pet` through a generic rebuild, and keeps
+  sensitivity marks.
+- `verify`: a create the old plan also wanted is a REVIEW, not a STOP; reports root
+  outputs that the next apply will write back.
+- `diff` reports `sensitivity_only` changes.
+- State push is refused if the state changed while the diff was on screen.
+- `--var-file` / `--var` are accepted after the command name; `TF_DATA_DIR` is honoured;
+  `doctor` lists credential variable names and exits 1 without a usable binary.
+- CI job that runs a complete rescue against real Terraform and OpenTofu.
+
+### Changed
+- README states plainly what has and has not been proven in production.
+
 ## 0.1.0 - 2026-12-13
 
 First public release.

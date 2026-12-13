@@ -1,6 +1,6 @@
 name = "azure"
 description = "azurerm, azapi, azuread and Azure Verified Modules (AVM)"
-status = "battle-tested: azurerm 4.x + azapi 2.x + AVM (AKS, PostgreSQL Flexible, Key Vault, Storage, ACR)"
+status = "rules from a production rescue: azurerm 4.x + azapi 2.x + AVM (AKS, PostgreSQL Flexible, Key Vault, Storage, ACR)"
 
 providers = ["hashicorp/azurerm", "azure/azapi", "hashicorp/azuread", "aztfmod/azurecaf", "azure/modtm"]
 type_prefixes = ["azurerm_", "azapi_", "azuread_", "azurecaf_"]

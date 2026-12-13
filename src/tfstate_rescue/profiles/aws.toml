@@ -1,6 +1,6 @@
 name = "aws"
 description = "hashicorp/aws"
-status = "early: rules follow the provider docs; real-world reports welcome"
+status = "early: import ID formats from the provider docs; not yet used in a real rescue"
 
 providers = ["hashicorp/aws"]
 type_prefixes = ["aws_"]
