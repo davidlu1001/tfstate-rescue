@@ -51,7 +51,12 @@ def is_secret_key(key: str) -> bool:
 
 
 def mask(obj: Any) -> Any:
+    """Hide values whose attribute name says they are secret."""
     if isinstance(obj, dict):
+        if set(obj) == {"value", "type"}:
+            # How state stores a dynamically typed value (terraform_data.input, azapi body).
+            # "value" is the payload here, not a secret called value: look inside it.
+            return {"type": obj["type"], "value": mask(obj["value"])}
         return {
             k: ("***" if is_secret_key(k) and v not in (None, "") else mask(v))
             for k, v in obj.items()
@@ -61,9 +66,25 @@ def mask(obj: Any) -> Any:
     return obj
 
 
+def mask_state(state: Json) -> Json:
+    """`mask`, plus every attribute the state itself marks as sensitive."""
+    out = mask(state)
+    for res_in, res_out in zip(state.get("resources", []), out.get("resources", []), strict=True):
+        pairs = zip(res_in.get("instances", []), res_out.get("instances", []), strict=True)
+        for inst_in, inst_out in pairs:
+            attrs = inst_out.get("attributes")
+            if not isinstance(attrs, dict):
+                continue
+            for path in inst_in.get("sensitive_attributes") or []:
+                top = path[0].get("value") if path and isinstance(path[0], dict) else None
+                if isinstance(top, str) and attrs.get(top) not in (None, ""):
+                    attrs[top] = "***"
+    return out
+
+
 def masked_diff(before: Json, after: Json) -> str:
-    a = json.dumps(mask(before), indent=2, sort_keys=True).splitlines()
-    b = json.dumps(mask(after), indent=2, sort_keys=True).splitlines()
+    a = json.dumps(mask_state(before), indent=2, sort_keys=True).splitlines()
+    b = json.dumps(mask_state(after), indent=2, sort_keys=True).splitlines()
     return "\n".join(difflib.unified_diff(a, b, "state (before)", "state (after)", lineterm=""))
 
 

@@ -52,3 +52,8 @@ jobs:
       - run: uv run pytest tests/test_integration.py -v
         env:
           TFR_REAL_TF: ${{ matrix.tool }}
+      # The demo from the README must keep working exactly as documented.
+      - run: examples/local-demo/run.sh
+        env:
+          TF_BIN: ${{ matrix.tool }}
+          RESCUE: ${{ github.workspace }}/.venv/bin/tfstate-rescue

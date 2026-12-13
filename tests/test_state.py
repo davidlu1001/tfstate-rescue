@@ -264,3 +264,35 @@ def test_output_changes():
     plan = {"output_changes": {"a": {"actions": ["create"]}, "b": {"actions": ["no-op"]}}}
     assert output_changes(plan) == ["a"]
     assert output_changes({}) == []
+
+
+def test_hcl_string_is_a_plain_literal():
+    from tfstate_rescue.preview import hcl_string, render_import_blocks
+
+    assert hcl_string('a"b\\c') == '"a\\"b\\\\c"'
+    assert hcl_string("${x} %{y}") == '"$${x} %%{y}"'  # never interpolated
+    text = render_import_blocks([('module.m["a.b"].x_y.z', "-id")])
+    assert 'to = module.m["a.b"].x_y.z\n  id = "-id"' in text
+
+
+def test_masking_shows_dynamic_payloads_but_hides_marked_attributes(state):
+    keeper = {
+        "mode": "managed",
+        "type": "terraform_data",
+        "name": "k",
+        "provider": 'provider["terraform.io/builtin/terraform"]',
+        "instances": [
+            {
+                "attributes": {
+                    "id": "1",
+                    "input": {"value": "hunter2", "type": "string"},
+                    "triggers_replace": {"value": "1.35", "type": "string"},
+                },
+                "sensitive_attributes": [[{"type": "get_attr", "value": "input"}]],
+            },
+        ],
+    }
+    after = {**state, "resources": [*state["resources"], keeper]}
+    d = masked_diff(state, after)
+    assert "hunter2" not in d  # marked sensitive in the state itself
+    assert '"value": "1.35"' in d  # a reviewer must be able to see what is injected

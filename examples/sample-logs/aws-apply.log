@@ -1,0 +1,44 @@
+Terraform will perform the following actions:
+
+  # random_pet.name will be created
+  + resource "random_pet" "name" {
+      + id = (known after apply)
+    }
+
+  # aws_instance.web must be replaced
+-/+ resource "aws_instance" "web" {
+
+  # aws_s3_bucket.cbd must be replaced
++/- resource "aws_s3_bucket" "cbd" {
+
+  # aws_security_group.old will be destroyed
+  - resource "aws_security_group" "old" {
+
+  # aws_vpc.main will be updated in-place
+  ~ resource "aws_vpc" "main" {
+
+  # aws_eip.pending will be created
+  + resource "aws_eip" "pending" {
+
+Plan: 4 to add, 1 to change, 3 to destroy.
+aws_vpc.main: Refreshing state... [id=vpc-1]
+aws_instance.web: Refreshing state... [id=i-old]
+aws_s3_bucket.cbd: Refreshing state... [id=cbd-old]
+aws_security_group.old: Refreshing state... [id=sg-old]
+random_pet.name: Creating...
+random_pet.name: Creation complete after 0s [id=sunny-cat]
+aws_instance.web: Destroying... [id=i-old]
+aws_instance.web: Destruction complete after 30s
+aws_instance.web: Creating...
+aws_instance.web: Still creating... [10s elapsed]
+aws_instance.web: Creation complete after 1m2s [id=i-new]
+aws_s3_bucket.cbd: Creating...
+aws_s3_bucket.cbd: Creation complete after 2s [id=cbd-new]
+aws_s3_bucket.cbd (deposed object 1a2b3c4d): Destroying... [id=cbd-old]
+aws_s3_bucket.cbd (deposed object 1a2b3c4d): Destruction complete after 1s
+aws_security_group.old: Destroying... [id=sg-old]
+aws_security_group.old: Destruction complete after 1s
+aws_vpc.main: Modifying... [id=vpc-1]
+aws_vpc.main: Modifications complete after 1s [id=vpc-1]
+
+Error: creating EIP: AddressLimitExceeded

@@ -41,6 +41,9 @@ def main(argv: list[str]) -> int:
             fh.write(addr + "\n")
         print(f"Import successful! {addr}")
     elif cmd == "plan":
+        blocks = Path("tfstate_rescue_preview_imports.tf")
+        if blocks.exists() and env.get("FAKE_SEEN_IMPORTS"):
+            shutil.copy(blocks, env["FAKE_SEEN_IMPORTS"])
         for a in argv:
             if a.startswith("-out="):
                 Path(a[5:]).write_text("fake plan")

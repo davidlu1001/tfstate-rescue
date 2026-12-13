@@ -27,62 +27,8 @@ pytestmark = pytest.mark.skipif(
     not REAL, reason="set TFR_REAL_TF=terraform (or tofu) to run against a real binary"
 )
 
-MAIN_TF = """
-terraform {
-  required_providers {
-    random = { source = "hashicorp/random" }
-    null   = { source = "hashicorp/null" }
-  }
-}
-
-resource "random_pet" "name" {
-  length = 2
-}
-
-resource "random_string" "suffix" {
-  length  = 8
-  special = false
-  upper   = false
-}
-
-resource "random_string" "dash" {
-  length = 8
-}
-
-resource "random_password" "db" {
-  length           = 20
-  override_special = "_%@"
-}
-
-module "m" {
-  source   = "./mod"
-  for_each = toset(["a.b", "c"])
-}
-
-resource "null_resource" "boot" {
-  triggers = { pet = random_pet.name.id }
-}
-
-resource "terraform_data" "keeper" {
-  input            = random_string.suffix.result
-  triggers_replace = [random_pet.name.id]
-}
-
-resource "terraform_data" "secret_keeper" {
-  input = random_password.db.result
-}
-
-output "pet" {
-  value = random_pet.name.id
-}
-"""
-MOD_TF = """
-resource "random_id" "x" {
-  byte_length = 4
-}
-
-resource "random_uuid" "u" {}
-"""
+# The same stack the README demo uses: examples/local-demo/run.sh
+STACK = Path(__file__).parent.parent / "examples" / "local-demo" / "stack"
 DASH = "random_string.dash"
 DASH_ID = "-aB3xY9z"  # an import ID that starts with "-" must not be read as a flag
 
@@ -102,9 +48,7 @@ def test_full_rescue_against_a_real_binary(tmp_path: Path, monkeypatch: pytest.M
     real = shutil.which(REAL)
     assert real, f"{REAL} not found in PATH"
     stack = tmp_path / "stack"
-    (stack / "mod").mkdir(parents=True)
-    (stack / "main.tf").write_text(MAIN_TF)
-    (stack / "mod" / "main.tf").write_text(MOD_TF)
+    shutil.copytree(STACK, stack)
     env = {**os.environ, "TF_IN_AUTOMATION": "1", "CHECKPOINT_DISABLE": "1"}
 
     def tf(*args: str) -> str:
@@ -161,6 +105,12 @@ def test_full_rescue_against_a_real_binary(tmp_path: Path, monkeypatch: pytest.M
     Path("p.tsv").write_text(
         plan_map.replace(f"{DASH}\t{golden_ids[DASH]}\n", f"{DASH}\t{DASH_ID}\n")
     )
+    # A true dry run: every ID is checked by the provider, and nothing is written.
+    res = rescue("preview", "p.tsv", expect=(3,))
+    assert "5 of 6 import cleanly. Nothing was written." in res.output, res.output
+    assert not state_file.exists()
+    assert not (stack / "tfstate_rescue_preview_imports.tf").exists()
+
     res = rescue("import", "p.tsv")
     assert "imported: 6" in res.output, res.output
     assert "skipped: 5" in res.output, res.output
@@ -171,11 +121,18 @@ def test_full_rescue_against_a_real_binary(tmp_path: Path, monkeypatch: pytest.M
     res = rescue("verify", "p.baseline", expect=(1,))
     assert "STOP" in res.output
 
+    # The demo script and the README name these attributes: keep them honest.
+    drift = {
+        "random_string.suffix": ["special", "upper"],
+        "random_password.db": ["override_special"],
+    }
     fixes = 0
-    for addr in ("random_string.suffix", "random_password.db"):
-        diff = json.loads(rescue("diff", addr).stdout)
+    for addr, expected in drift.items():
+        res = rescue("diff", addr)
+        diff = json.loads(res.stdout)
         keys = [c["key"] for c in diff["changed"]]
-        assert keys, f"expected attribute drift on {addr}: {diff}"
+        assert keys == expected, f"attribute drift on {addr}: {diff}"
+        assert f"tfstate-rescue fix '{addr}' {' '.join(keys)}" in res.stderr
         rescue("fix", addr, *keys, input="yes\n")
         fixes += 1
 
@@ -189,12 +146,29 @@ def test_full_rescue_against_a_real_binary(tmp_path: Path, monkeypatch: pytest.M
 
     res = rescue("verify", "p.baseline")
     assert "verify: 0 planned change(s), 11 addresses in state" in res.output, res.output
-    assert "1 root output(s)" in res.output
+    assert "2 root output(s)" in res.output
+
+    # Undo works on a real backend: put the state from before the last inject back, see
+    # verify complain, then return to the finished state.
+    backups = sorted((tmp_path / "private" / "backups").glob("state-before-inject-*.json"))
+    finished = tmp_path / "finished.json"
+    finished.write_text(state_file.read_text())
+    assert "saved state(s)" in rescue("restore").output
+    rescue("restore", str(backups[-1]), input="yes\n")
+    rescue("verify", "p.baseline", expect=(3,))  # the two injected last are missing again
+    rescue("restore", str(finished), input="yes\n")
+    rescue("verify", "p.baseline")
+
+    report = rescue("report").stdout
+    assert "| Imported | 6 |" in report
+    assert "| Injected resources | 4 |" in report
+    assert "| Restores | 2 |" in report
+    assert password not in report
 
     # --- proof ---------------------------------------------------------------------------
     seen = calls.read_text().splitlines()
     assert not [c for c in seen if c.split()[0] in {"apply", "destroy", "init", "taint"}], seen
-    assert sum(c.startswith("state push") for c in seen) == fixes + 2
+    assert sum(c.startswith("state push") for c in seen) == fixes + 2 + 2  # + two restores
     allowed = {"import", "plan", "show", "version", "providers schema", "state"}
     assert {c.split()[0] for c in seen} <= {a.split()[0] for a in allowed}
 

@@ -330,3 +330,157 @@ def test_unknown_profile_is_a_clean_error(runner):
     r = run(runner, "profiles", "--show", "nope")
     assert r.exit_code == 1
     assert "unknown profile" in r.output
+
+
+# --------------------------------------------------------------- hints / privacy
+def test_gen_files_are_private_and_point_to_the_next_step(fake_tf, runner):
+    r = gen_azure(runner)
+    for name in ("qa.tsv", "qa.baseline"):
+        assert stat.S_IMODE(Path(name).stat().st_mode) == 0o600
+    assert "next: tfstate-rescue preview qa.tsv" in r.output
+
+
+def test_import_tells_you_what_is_left(fake_tf, runner):
+    gen_azure(runner)
+    r = run(runner, "import", "qa.tsv", "--dry-run")
+    assert "dry run: nothing was written and no ID was checked" in r.output
+    r = run(runner, "import", "qa.tsv")
+    assert "tfstate-rescue secret 'module.pg.random_password.admin' <source>" in r.output
+    assert "tfstate-rescue verify qa.baseline" in r.output
+    assert "tfstate-rescue inject qa.tsv" in r.output
+
+
+def test_verify_stop_reasons_say_what_to_do(fake_tf, runner, monkeypatch):
+    gen_azure(runner)
+    fake_tf.use_plan(monkeypatch, "plan-stop.json")
+    r = run(runner, "verify", "qa.baseline")
+    assert r.exit_code == 1
+    flat = " ".join(r.output.split())
+    assert "would be REPLACED" in flat
+    assert "next: tfstate-rescue diff 'module.vpc.aws_vpc.this'" in r.output
+
+
+def test_diff_suggests_fix_on_stderr_only(fake_tf, runner):
+    r = run(runner, "diff", "module.st.azurerm_storage_account.this")
+    assert json.loads(r.stdout)["changed"] == [{"key": "a", "before": 1, "after": 2}]
+    assert "tfstate-rescue fix 'module.st.azurerm_storage_account.this' a" in r.stderr
+
+
+# ----------------------------------------------------------------------- preview
+def test_preview_plans_import_blocks_and_writes_nothing(fake_tf, runner, monkeypatch, tmp_path):
+    gen_azure(runner)
+    seen = tmp_path / "seen-imports.tf"
+    monkeypatch.setenv("FAKE_SEEN_IMPORTS", str(seen))
+    fake_tf.use_plan(monkeypatch, "plan-preview.json")
+    r = run(runner, "preview", "qa.tsv")
+    assert r.exit_code == 3, r.output  # the node pool needs attention after the import
+    assert "3 of 4 import cleanly. Nothing was written." in r.output
+    # (the storage account update is in qa.baseline, so it counts as clean)
+    blocks = seen.read_text()
+    assert blocks.count("import {") == 4
+    assert 'to = module.aks.azurerm_kubernetes_cluster_node_pool.this["user1"]' in blocks
+    assert "random_password" not in blocks  # a secret never goes into a file
+    assert not Path("tfstate_rescue_preview_imports.tf").exists()
+    calls = [c[0] for c in fake_tf.calls()]
+    assert "import" not in calls
+    assert not fake_tf.pushed.exists()
+
+
+def test_preview_cleans_up_when_the_plan_fails(fake_tf, runner, monkeypatch):
+    gen_azure(runner)
+    monkeypatch.setenv("FAKE_PLAN_JSON", "/nonexistent/plan.json")  # makes `show` fail
+    r = run(runner, "preview", "qa.tsv")
+    assert r.exit_code == 1
+    assert not Path("tfstate_rescue_preview_imports.tf").exists()
+
+
+def test_preview_refuses_a_leftover_file(fake_tf, runner):
+    gen_azure(runner)
+    Path("tfstate_rescue_preview_imports.tf").write_text("# stale\n")
+    r = run(runner, "preview", "qa.tsv")
+    assert r.exit_code == 1
+    assert "left over from an interrupted preview" in " ".join(r.output.split())
+    assert (
+        Path("tfstate_rescue_preview_imports.tf").read_text() == "# stale\n"
+    )  # not ours to delete
+
+
+# ----------------------------------------------------------------------- restore
+def _saved(fake_tf, name: str, **changes) -> Path:
+    state = json.loads((FIXTURES / "state-min.json").read_text())
+    state.update(changes)
+    folder = fake_tf.root / "private" / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_text(json.dumps(state))
+    return path
+
+
+def test_restore_lists_and_pushes_back_through_the_gate(fake_tf, runner):
+    old = _saved(fake_tf, "state-before-fix-1.json", serial=3, outputs={"marker": {"value": 1}})
+    r = run(runner, "restore")
+    assert r.exit_code == 0, r.output
+    assert "1 saved state(s)" in r.output
+
+    r = run(runner, "restore", str(old), input="no\n")
+    assert "Not pushed" in r.output
+    assert not fake_tf.pushed.exists()
+
+    r = run(runner, "restore", str(old), input="yes\n")
+    assert r.exit_code == 0, r.output
+    pushed = json.loads(fake_tf.pushed.read_text())
+    assert pushed["outputs"] == {"marker": {"value": 1}}
+    assert pushed["serial"] == 6  # moves forward from the current 5, never back to 3
+
+
+def test_restore_refuses_other_states_and_empty_files(fake_tf, runner):
+    other = _saved(fake_tf, "other.json", lineage="ffffffff-0000-0000-0000-000000000000")
+    r = run(runner, "restore", str(other), input="yes\n")
+    assert r.exit_code == 1
+    assert "different state" in r.output
+    empty = fake_tf.root / "private" / "backups" / "empty.json"
+    empty.write_text("{}")
+    r = run(runner, "restore", str(empty), input="yes\n")
+    assert r.exit_code == 1
+    assert "holds no state" in r.output
+    assert not fake_tf.pushed.exists()
+
+
+# ------------------------------------------------------------------------ report
+def test_report_is_a_record_of_what_was_written(fake_tf, runner, monkeypatch, tmp_path):
+    gen_azure(runner)
+    run(runner, "import", "qa.tsv")
+    monkeypatch.setenv("DB_PW", "s3cr3t-value")
+    run(runner, "secret", "module.pg.random_password.admin", "env:DB_PW")
+    _fix_plan(
+        tmp_path,
+        monkeypatch,
+        {
+            "actions": ["update"],
+            "before": {"tags": {}},
+            "after": {"tags": {"env": "qa"}},
+        },
+    )
+    run(runner, "fix", "module.rg.azurerm_resource_group.this", "tags", input="yes\n")
+    fake_tf.use_plan(monkeypatch, "plan-clean.json")
+    run(runner, "verify", "qa.baseline")
+
+    r = run(runner, "report")
+    assert r.exit_code == 0, r.output
+    md = r.stdout
+    assert md.startswith("# Terraform state rescue report")
+    assert "| Imported | 4 |" in md
+    assert "| Secret imports | 1 |" in md
+    assert "`module.kv.azurerm_key_vault.this`" in md
+    assert "| `module.rg.azurerm_resource_group.this` | tags |" in md
+    assert "Last verify: **OK**" in md
+    assert "s3cr3t-value" not in md
+    journal = fake_tf.root / "private" / "journal.jsonl"
+    assert "s3cr3t-value" not in journal.read_text()
+    assert stat.S_IMODE(journal.stat().st_mode) == 0o600
+
+
+def test_report_without_history_is_a_clean_error(fake_tf, runner):
+    r = run(runner, "report")
+    assert r.exit_code == 1
+    assert "nothing recorded" in r.output

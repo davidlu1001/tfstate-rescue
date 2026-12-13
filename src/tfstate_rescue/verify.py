@@ -39,15 +39,30 @@ def evaluate(
         rtype = resource_type(addr)
         in_baseline = (action, addr) in baseline
         cat = rules.category(rtype)
-        if "delete" in action:
-            f = Finding(Level.STOP, action, addr, "destroy / replace")
+        if action == "delete":
+            f = Finding(
+                Level.STOP,
+                action,
+                addr,
+                "would be DESTROYED: in state but not in the code (right commit and var-file?)",
+            )
+        elif "delete" in action:
+            f = Finding(
+                Level.STOP,
+                action,
+                addr,
+                "would be REPLACED: often a setting import cannot read back - run `diff`, "
+                "then `fix` if it is provider-only",
+            )
         elif rules.is_critical(rtype):
             if action == "update" and in_baseline:
                 f = Finding(
                     Level.REVIEW, action, addr, "critical; the old plan had this too - run `diff`"
                 )
             else:
-                f = Finding(Level.STOP, action, addr, "critical resource")
+                f = Finding(
+                    Level.STOP, action, addr, "critical resource - run `diff` before anything else"
+                )
         elif action == "create":
             if cat is Category.STATE_ONLY:
                 f = Finding(Level.OK, action, addr, "state-only")
@@ -66,7 +81,12 @@ def evaluate(
                     "the old plan wanted to create this too - confirm it does not exist yet",
                 )
             else:
-                f = Finding(Level.STOP, action, addr, "not in state - import missing or failed")
+                f = Finding(
+                    Level.STOP,
+                    action,
+                    addr,
+                    "not in state: import it (failed import, or its ID was not in the log)",
+                )
         elif action == "update":
             if in_baseline:
                 f = Finding(Level.OK, action, addr, "same as the old plan")

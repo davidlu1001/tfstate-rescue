@@ -71,3 +71,31 @@ class Workspace:
             yield d
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+    # --- audit trail -----------------------------------------------------------------
+    @property
+    def journal_path(self) -> Path:
+        return self.root / "journal.jsonl"
+
+    def journal(self, event: dict[str, Any]) -> None:
+        """Append one line per state-changing action (never a secret value)."""
+        self.ensure()
+        fd = os.open(self.journal_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, sort_keys=True) + "\n")
+
+    def read_journal(self) -> list[dict[str, Any]]:
+        if not self.journal_path.is_file():
+            return []
+        events = []
+        for line in self.journal_path.read_text(encoding="utf-8").splitlines():
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                continue
+        return events
+
+    def saved_states(self) -> list[Path]:
+        """Backups and snapshots, newest first."""
+        files = [f for sub in ("backups", "snapshots") for f in (self.root / sub).glob("*.json")]
+        return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)

@@ -1,0 +1,83 @@
+{
+ "format_version": "1.2",
+ "resource_changes": [
+  {
+   "address": "module.rg.azurerm_resource_group.this",
+   "type": "azurerm_resource_group",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {},
+    "after": {},
+    "importing": {
+     "id": "x"
+    }
+   }
+  },
+  {
+   "address": "module.kv.azurerm_key_vault.this",
+   "type": "azurerm_key_vault",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {},
+    "after": {},
+    "importing": {
+     "id": "x"
+    }
+   }
+  },
+  {
+   "address": "module.st.azurerm_storage_account.this",
+   "type": "azurerm_storage_account",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "before": {},
+    "after": {},
+    "importing": {
+     "id": "x"
+    }
+   }
+  },
+  {
+   "address": "module.aks.azurerm_kubernetes_cluster_node_pool.this[\"user1\"]",
+   "type": "azurerm_kubernetes_cluster_node_pool",
+   "name": "this",
+   "index": "user1",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "before": {},
+    "after": {},
+    "importing": {
+     "id": "x"
+    }
+   }
+  },
+  {
+   "address": "module.pg.random_password.admin",
+   "type": "random_password",
+   "name": "admin",
+   "provider_name": "registry.terraform.io/hashicorp/random",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {}
+   }
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+2026-11-19T01:02:03.1234567Z [0m[1mmodule.rg.azurerm_resource_group.this: Refreshing state... [id=/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-demo][0m
+2026-11-19T01:02:03.1234567Z data.azurerm_client_config.current: Refreshing state... [id=Y2xpZW50]
+2026-11-19T01:02:03.1234567Z module.kv.azurerm_key_vault.this: Refreshing state... [id=/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-demo/providers/Microsoft.KeyVault/vaults/kv-demo]
+2026-11-19T01:02:03.1234567Z module.st.azurerm_storage_account.this: Refreshing state... [id=/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-demo/providers/Microsoft.Storage/storageAccounts/stdemo]
+2026-11-19T01:02:03.1234567Z module.pg.random_password.admin: Refreshing state... [id=none]
+2026-11-19T01:02:03.1234567Z module.caf.azurecaf_name.st: Refreshing state... [id=abc123]
+2026-11-19T01:02:03.1234567Z module.aks.terraform_data.kubernetes_version_keeper: Refreshing state... [id=11111111-2222-3333-4444-555555555555]
+2026-11-19T01:02:03.1234567Z module.aks.azapi_update_resource.aks_cluster_post_create[0]: Refreshing state... [id=/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-demo/providers/Microsoft.ContainerService/managedClusters/aks-demo]
+2026-11-19T01:02:03.1234567Z module.aks.azurerm_kubernetes_cluster_node_pool.this["user1"]: Refreshing state... [id=/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-demo/providers/Microsoft.ContainerService/managedClusters/aks-demo/agentPools/user1]
+2026-11-19T01:02:03.1234567Z 
+2026-11-19T01:02:03.1234567Z   # module.st.azurerm_storage_account.this will be updated in-place
+2026-11-19T01:02:03.1234567Z   # module.caf.azurecaf_name.st will be created
+2026-11-19T01:02:03.1234567Z Plan: 1 to add, 1 to change, 0 to destroy.

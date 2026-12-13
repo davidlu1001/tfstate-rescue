@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import functools
+import getpass
+import hashlib
 import json
 import os
+import socket
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, TypeVar
 
@@ -20,6 +25,7 @@ from tfstate_rescue import __version__
 from tfstate_rescue import profiles as prof
 from tfstate_rescue.address import resource_type
 from tfstate_rescue.logparse import parse_log, read_baseline, read_tsv, write_baseline
+from tfstate_rescue.preview import PREVIEW_FILE, import_outcomes, render_import_blocks
 from tfstate_rescue.profiles import Category, Rules
 from tfstate_rescue.secrets import SecretSourceError, fetch, redact
 from tfstate_rescue.state import (
@@ -125,6 +131,42 @@ class Settings:
 def fail(msg: str, code: int = 1) -> NoReturn:
     err.print(f"[bold red]ERROR[/] {escape(msg)}")
     raise typer.Exit(code)
+
+
+def hint(*lines: str) -> None:
+    """What to do next. Goes to stderr so stdout stays clean for pipes."""
+    for i, line in enumerate(lines):
+        err.print(f"[dim]{'next:' if i == 0 else '     '}[/] {escape(line)}")
+
+
+def _whoami() -> str:
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return str(os.getuid())
+
+
+def record(s: Settings, action: str, **fields: Any) -> None:
+    """Append to the private journal that `report` reads. Never fails a command."""
+    event = {
+        "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+        "user": _whoami(),
+        "host": socket.gethostname(),
+        "stack": str(s.chdir.resolve()),
+        "version": __version__,
+        "action": action,
+        **fields,
+    }
+    try:
+        s.ws.journal(event)
+    except OSError as exc:
+        err.print(f"[yellow]WARN[/] could not write the journal: {escape(str(exc))}")
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Rescue files can hold generated values (random_string IDs): owner-only."""
+    path.write_text(text)
+    path.chmod(0o600)
 
 
 def guarded(fn: F) -> F:
@@ -244,17 +286,18 @@ def gen(
         rows[cat].append((addr, rid))
 
     main_rows = [r for c, rs in rows.items() if c is not Category.MANUAL for r in rs]
-    Path(f"{prefix}.tsv").write_text("".join(f"{a}\t{i}\n" for a, i in sorted(main_rows)))
-    Path(f"{prefix}.baseline").write_text(write_baseline(parsed.baseline))
+    _write_private(Path(f"{prefix}.tsv"), "".join(f"{a}\t{i}\n" for a, i in sorted(main_rows)))
+    _write_private(Path(f"{prefix}.baseline"), write_baseline(parsed.baseline))
     manual_path = Path(f"{prefix}.manual.tsv")
     if rows[Category.MANUAL]:
-        manual_path.write_text(
+        _write_private(
+            manual_path,
             "# Replace TODO with the import ID, then: tfstate-rescue import "
             f"{manual_path.name}\n"
             + "".join(
                 f"{a}\tTODO\t# state id: {i} | import id: {rules.hint(resource_type(a))}\n"
                 for a, i in rows[Category.MANUAL]
-            )
+            ),
         )
     else:
         manual_path.unlink(missing_ok=True)
@@ -294,6 +337,10 @@ def gen(
     )
     if parsed.baseline:
         out.print(f"{len(parsed.baseline)} change(s) were still pending - see {prefix}.baseline")
+    hint(
+        f"tfstate-rescue preview {prefix}.tsv    (true dry run: checks every ID, writes nothing)",
+        f"tfstate-rescue import {prefix}.tsv",
+    )
 
 
 # ------------------------------------------------------------------------ import
@@ -347,6 +394,7 @@ def import_cmd(
                 out.print(f"[green]IMPORT[/]  {label}")
                 n["imported"] += 1
                 existing.add(addr)
+                record(s, "import", address=addr, id=rid)
                 _snapshot(s)
             else:
                 out.print(f"[red]FAILED[/]  {label}")
@@ -355,14 +403,39 @@ def import_cmd(
                     out.print(f"        [dim]{escape(line)}[/]")
                 failed.append((addr, rid))
                 n["failed"] += 1
+                record(s, "import-failed", address=addr)
 
     out.print("  ".join(f"{k}: {v}" for k, v in n.items()))
     failed_path = tsv.with_name(f"{tsv.name.removesuffix('.tsv')}.failed.tsv")
     if failed:
         failed_path.write_text("".join(f"{a}\t{i}\n" for a, i in failed))
         out.print(f"fix the IDs in {failed_path}, then: tfstate-rescue import {failed_path}")
+        hint(f"the full error of the last attempt is in {s.ws.log_path('last_import.log')}")
         raise typer.Exit(EXIT_IMPORT_FAILED)
     failed_path.unlink(missing_ok=True)
+    if dry_run:
+        hint(
+            "dry run: nothing was written and no ID was checked.",
+            f"tfstate-rescue preview {tsv}    (asks the provider about every ID, writes nothing)",
+            f"tfstate-rescue import {tsv}",
+        )
+        return
+    prefix = tsv.name.removesuffix(".tsv").removesuffix(".manual").removesuffix(".failed")
+    steps = []
+    by_cat = {c: [a for a, _ in rows if rules.category(resource_type(a)) is c] for c in Category}
+    if n["todo"]:
+        steps.append(f"fill in the {n['todo']} TODO ID(s) in {tsv}, then run import again")
+    steps += [
+        f"tfstate-rescue secret '{a}' <source>    (az-kv:VAULT/NAME, aws-sm:ID, env:VAR ...)"
+        for a in by_cat[Category.SECRET]
+        if a not in existing
+    ]
+    steps.append(
+        f"tfstate-rescue verify {prefix}.baseline    (STOP/REVIEW lines = your to-do list)"
+    )
+    if any(a not in existing for a in by_cat[Category.INJECT]):
+        steps.append(f"tfstate-rescue inject {tsv}    (after the diff/fix round)")
+    hint(*steps)
 
 
 # ------------------------------------------------------------------------ secret
@@ -390,8 +463,14 @@ def secret(
     if res.returncode != 0:
         path = s.ws.write_log("secret.err", redact(strip_ansi(res.stderr + res.stdout), value))
         fail(f"import failed, details (secret redacted) in {path}")
+    record(s, "secret-import", address=address, source=source.split(":", 1)[0])
     _snapshot(s)
     out.print(f"[green]IMPORTED[/] {escape(address)} (value from {escape(source)}, not printed)")
+    hint(
+        "tfstate-rescue verify <prefix>.baseline",
+        "if verify then wants to change what uses this value, the imported value is not "
+        "the one in use",
+    )
 
 
 # ------------------------------------------------------------------------ verify
@@ -442,6 +521,27 @@ def verify(
             "terraform_remote_state sees them only after that apply.[/]"
         )
     result = overall(findings)
+    record(
+        s,
+        "verify",
+        result=result.name,
+        planned=len(actions),
+        in_state=len(state_addrs),
+        stop=sum(f.level is Level.STOP for f in findings),
+        review=sum(f.level is Level.REVIEW for f in findings),
+    )
+    prefix = baseline.name.removesuffix(".baseline")
+    look = [f.address for f in findings if f.level is not Level.OK and f.action != "create"]
+    creates = [f for f in findings if f.level is not Level.OK and f.action == "create"]
+    steps = [f"tfstate-rescue diff '{a}'" for a in look[:5]]
+    if len(look) > 5:
+        steps.append(f"... and {len(look) - 5} more to diff")
+    if any(rules.category(resource_type(f.address)) is Category.INJECT for f in creates):
+        steps.append(f"tfstate-rescue inject {prefix}.tsv")
+    if any(rules.category(resource_type(f.address)) is Category.SECRET for f in creates):
+        steps.append("tfstate-rescue secret '<address>' <source>")
+    if steps:
+        hint(*steps)
     if result is Level.STOP:
         out.print("[bold red]STOP[/] fix the items above. Nobody runs apply until verify is clean.")
     elif result is Level.REVIEW:
@@ -480,11 +580,28 @@ def diff(
     """Show which attributes would change for one resource (secret values withheld)."""
     s = settings(ctx, var_file, var)
     s.require_init()
-    out.print_json(json.dumps(attribute_diff(_target_change(s, address)), default=str))
+    d = attribute_diff(_target_change(s, address))
+    out.print_json(json.dumps(d, default=str))
+    keys = [c["key"] for c in d["changed"]] + d["changed_sensitive"]
+    if d["actions"] == ["create"]:
+        hint("this resource is not in state yet: import it, or inject it if it cannot be imported")
+    elif keys:
+        hint(
+            f"tfstate-rescue fix '{address}' {' '.join(keys)}",
+            "only for settings the cloud cannot return (generation parameters, create_mode ...).",
+            "if the cloud really differs from the code, do not fix: change the code instead.",
+        )
+    elif d["sensitivity_only"]:
+        hint("no value changes, only sensitivity marks: the next apply settles it, cloud untouched")
 
 
-def guarded_push(s: Settings, before: dict[str, Any], after: dict[str, Any], label: str) -> bool:
-    """The only path to `state push`: backup, masked diff, typed 'yes', unchanged state."""
+def guarded_push(
+    s: Settings, before: dict[str, Any], after: dict[str, Any], label: str
+) -> Path | None:
+    """The only path to `state push`: backup, masked diff, typed 'yes', unchanged state.
+
+    Returns the backup path when the state was pushed, else None.
+    """
     backup = s.ws.backup(before, label)
     out.print("whole-state diff (secret values masked):")
     out.print(Syntax(masked_diff(before, after) or "(no change)", "diff", theme="ansi_dark"))
@@ -495,7 +612,7 @@ def guarded_push(s: Settings, before: dict[str, Any], after: dict[str, Any], lab
     confirmation = confirm_push(typed, backup)
     if confirmation is None:
         out.print(f"Not pushed. Backup kept: {backup}")
-        return False
+        return None
     if s.tf.state_pull() != before:
         fail("the state changed while you were reviewing - nothing pushed. Run the command again.")
     with s.ws.tempdir() as d:
@@ -504,7 +621,8 @@ def guarded_push(s: Settings, before: dict[str, Any], after: dict[str, Any], lab
         path.chmod(0o600)
         s.tf.state_push(path, confirmation)
     out.print(f"[green]PUSHED[/]. Backup: {backup}")
-    return True
+    out.print(f"[dim]undo: tfstate-rescue restore {backup}[/]")
+    return backup
 
 
 @app.command()
@@ -536,10 +654,15 @@ def fix(
         ]
         fail(f"cannot fix {', '.join(why)} on {address} - check the keys with `diff`")
     values = {k: planned[k] for k in keys}
+    marked = change.get("after_sensitive") or {}
+    shown = {k: ("***" if marked.get(k) and v is not None else v) for k, v in mask(values).items()}
     out.print(f"will set on {escape(address)}:")
-    out.print_json(json.dumps(mask(values), default=str))
+    out.print_json(json.dumps(shown, default=str))
     before = s.tf.state_pull()
-    guarded_push(s, before, set_attributes(before, address, values), "fix")
+    backup = guarded_push(s, before, set_attributes(before, address, values), "fix")
+    if backup:
+        record(s, "fix", address=address, keys=keys, backup=str(backup))
+        hint("tfstate-rescue verify <prefix>.baseline")
 
 
 # ------------------------------------------------------------------------ inject
@@ -620,10 +743,295 @@ def inject(
         t.add_row(escape(addr), escape(str(inst["attributes"]["id"])), str(inst["schema_version"]))
     out.print(t)
     pushed = guarded_push(s, before, merge_entries(before, entries), "inject")
+    if pushed:
+        record(s, "inject", addresses=ready, backup=str(pushed))
     if blocked:
         if pushed:
             out.print(f"{len(blocked)} resource(s) left - run inject again.")
+            hint(f"tfstate-rescue inject {tsv}")
         raise typer.Exit(EXIT_REVIEW)
+    if pushed:
+        hint("tfstate-rescue verify <prefix>.baseline")
+
+
+# ----------------------------------------------------------------------- preview
+@app.command()
+@guarded
+def preview(
+    ctx: typer.Context,
+    tsv: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="address<TAB>id file.")],
+    var_file: VarFileOpt = None,
+    var: VarOpt = None,
+) -> None:
+    """True dry run: check every ID and show the plan after import. Writes no state.
+
+    Puts temporary `import` blocks next to your code, runs a plan and removes them again.
+    Needs Terraform 1.5+ or OpenTofu 1.6+. Exit 0 all clean, 3 some need attention after
+    the import, 1 the plan failed (for example an ID that does not exist).
+    """
+    s = settings(ctx, var_file, var)
+    s.require_init()
+    rows = read_tsv(tsv.read_text(encoding="utf-8"))
+    rules = s.rules([a for a, _ in rows])
+    existing = set(s.tf.state_list())
+    todo = [
+        (a, rid)
+        for a, rid in rows
+        if rules.category(resource_type(a)) in (Category.AUTO, Category.MANUAL)
+        and rid not in {"", "TODO", "none"}
+        and a not in existing
+    ]
+    if not todo:
+        out.print("nothing to preview: every importable line is already in state or has no ID.")
+        return
+    target = s.chdir / PREVIEW_FILE
+    if target.exists():
+        fail(f"{target} is left over from an interrupted preview - delete it and run again")
+    out.print(f"planning {len(todo)} import(s) with temporary import blocks (no state write) ...")
+    try:
+        target.write_text(render_import_blocks(todo))
+        with s.ws.tempdir() as d:
+            plan_file = d / "preview.tfplan"
+            try:
+                s.tf.plan(plan_file)
+            except TerraformError as exc:
+                if "Unsupported block type" in str(exc):
+                    fail(
+                        "preview needs import blocks (Terraform 1.5+ / OpenTofu 1.6+). "
+                        "On older versions use `import --dry-run`."
+                    )
+                raise
+            plan = s.tf.show_json(plan_file)
+    finally:
+        target.unlink(missing_ok=True)
+
+    outcomes = import_outcomes(plan, {a for a, _ in todo})
+    prefix = tsv.name.removesuffix(".tsv").removesuffix(".manual").removesuffix(".failed")
+    base_file = tsv.with_name(f"{prefix}.baseline")
+    base = read_baseline(base_file.read_text(encoding="utf-8")) if base_file.is_file() else set()
+    t = Table(title="after import, the plan would be", title_justify="left")
+    t.add_column("address", overflow="fold")
+    t.add_column("result")
+    attention = []
+    for addr, _ in todo:
+        action = outcomes.get(addr, "missing from the plan")
+        if action == "no-op":
+            t.add_row(escape(addr), "[green]clean[/]")
+        elif (action, addr) in base:
+            t.add_row(escape(addr), f"[green]clean[/] ({action}: the old plan wanted this too)")
+        else:
+            attention.append(addr)
+            what = "replace" if "delete" in action else action
+            t.add_row(escape(addr), f"[yellow]{what}[/] - `diff` and maybe `fix` after the import")
+    out.print(t)
+    changed_here = sum(1 for a, _ in todo if outcomes.get(a, "no-op") != "no-op")
+    others = len(planned_actions(plan)) - changed_here
+    out.print(f"{len(todo) - len(attention)} of {len(todo)} import cleanly. Nothing was written.")
+    if others > 0:
+        out.print(
+            f"[dim]{others} more planned change(s) belong to resources preview cannot import "
+            "(secrets, non-importable types, or not in this file); verify covers them later.[/]"
+        )
+    record(s, "preview", previewed=len(todo), clean=len(todo) - len(attention))
+    hint(f"tfstate-rescue import {tsv}")
+    if attention:
+        raise typer.Exit(EXIT_REVIEW)
+
+
+# ----------------------------------------------------------------------- restore
+def _state_summary(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+@app.command()
+@guarded
+def restore(
+    ctx: typer.Context,
+    file: Annotated[
+        Path | None,
+        typer.Argument(exists=True, dir_okay=False, help="Backup or snapshot. Omit to list."),
+    ] = None,
+) -> None:
+    """Undo: list the private backups and snapshots, or push one back.
+
+    Goes through the same gate as fix and inject: backup of the current state, masked
+    diff, typed 'yes'. Only files of the same state (same lineage) are accepted.
+    """
+    s = settings(ctx)
+    if file is None:
+        try:
+            lineage = s.tf.state_pull().get("lineage") if s.data_dir.is_dir() else None
+        except EXPECTED_ERRORS:
+            lineage = None
+        saved = s.ws.saved_states() if s.ws.root.is_dir() else []
+        if not saved:
+            out.print(f"no backups or snapshots in {s.ws.root} yet.")
+            return
+        t = Table(title=f"{len(saved)} saved state(s), newest first", title_justify="left")
+        t.add_column("file", overflow="fold")
+        t.add_column("serial", justify="right")
+        t.add_column("resources", justify="right")
+        t.add_column("this state?")
+        for f in saved[:30]:
+            data = _state_summary(f)
+            if not data or not data.get("lineage"):
+                t.add_row(str(f), "-", "-", "empty state")
+                continue
+            same = "yes" if data["lineage"] == lineage else "no"
+            t.add_row(str(f), str(data.get("serial")), str(len(data.get("resources", []))), same)
+        out.print(t)
+        if len(saved) > 30:
+            out.print(f"[dim]... {len(saved) - 30} older file(s) not shown[/]")
+        hint("tfstate-rescue restore <file>")
+        return
+
+    s.require_init()
+    saved_state = _state_summary(file)
+    if not saved_state or not saved_state.get("lineage"):
+        fail(
+            f"{file} holds no state (it was taken before the first import). To go back to "
+            "an empty state, remove the state in your backend by hand."
+        )
+    current = s.tf.state_pull()
+    if current.get("lineage") and current["lineage"] != saved_state["lineage"]:
+        fail(
+            f"{file} belongs to a different state (lineage {saved_state['lineage']}, "
+            f"current {current['lineage']}) - not restoring it here"
+        )
+    after = copy.deepcopy(saved_state)
+    # Terraform refuses to push an older serial: restoring is a new write, so it moves forward.
+    after["serial"] = max(int(saved_state.get("serial", 0)), int(current.get("serial", 0)) + 1)
+    if {**current, "serial": 0} == {**after, "serial": 0}:
+        out.print("the state already matches this file - nothing to do.")
+        return
+    backup = guarded_push(s, current, after, "restore")
+    if backup:
+        record(s, "restore", file=str(file), backup=str(backup))
+        hint("tfstate-rescue verify <prefix>.baseline")
+
+
+# ------------------------------------------------------------------------ report
+def _md_table(header: list[str], rows: list[list[str]]) -> list[str]:
+    if not rows:
+        return ["_none_", ""]
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    lines += ["| " + " | ".join(c.replace("|", "\\|") for c in row) + " |" for row in rows]
+    return [*lines, ""]
+
+
+@app.command()
+@guarded
+def report(ctx: typer.Context) -> None:
+    """Markdown record of the rescue in this directory, for your change ticket.
+
+    Who ran what and when, every address written to state, and the last verify result.
+    Read from the private journal; secret values are never recorded.
+    """
+    s = settings(ctx)
+    stack = str(s.chdir.resolve())
+    events = [e for e in s.ws.read_journal() if e.get("stack") == stack]
+    if not events:
+        fail(f"nothing recorded for {stack} in {s.ws.journal_path}")
+
+    def of(action: str) -> list[dict[str, Any]]:
+        return [e for e in events if e.get("action") == action]
+
+    who = sorted({f"{e.get('user')}@{e.get('host')}" for e in events})
+    lines = [
+        "# Terraform state rescue report",
+        "",
+        f"- Stack: `{stack}`",
+        f"- Period (UTC): {events[0]['ts']} to {events[-1]['ts']}",
+        f"- Operators: {', '.join(who)}",
+        f"- tfstate-rescue: {', '.join(sorted({str(e.get('version')) for e in events}))}",
+    ]
+    try:
+        lines.append(f"- {s.tf.binary}: {s.tf.version()}")
+        state = s.tf.state_pull() if s.data_dir.is_dir() else {}
+    except EXPECTED_ERRORS:
+        state = {}
+    if state.get("lineage"):
+        digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        instances = sum(len(r.get("instances", [])) for r in state.get("resources", []))
+        lines += [
+            f"- State now: serial {state.get('serial')}, lineage `{state['lineage']}`, "
+            f"{instances} resource instance(s)",
+            f"- State sha256 (canonical JSON): `{digest}`",
+        ]
+    verifies = of("verify")
+    if verifies:
+        v = verifies[-1]
+        lines.append(
+            f"- Last verify: **{v.get('result')}** at {v['ts']} ({v.get('planned')} planned "
+            f"change(s): {v.get('stop')} stop, {v.get('review')} review)"
+        )
+    else:
+        lines.append("- Last verify: **not run**")
+    lines += ["", "## Summary", ""]
+    counts = [
+        ["Imported", str(len(of("import")))],
+        ["Failed import attempts", str(len(of("import-failed")))],
+        ["Secret imports", str(len(of("secret-import")))],
+        ["Fixes (planned values copied into state)", str(len(of("fix")))],
+        ["Injected resources", str(sum(len(e.get("addresses", [])) for e in of("inject")))],
+        ["Restores", str(len(of("restore")))],
+        ["Verify runs", str(len(verifies))],
+    ]
+    lines += _md_table(["Action", "Count"], counts)
+    lines += ["## Imported", ""]
+    lines += _md_table(
+        ["Time (UTC)", "Address", "Import ID", "By"],
+        [
+            [e["ts"], f"`{e.get('address')}`", f"`{e.get('id')}`", str(e.get("user"))]
+            for e in of("import")
+        ],
+    )
+    lines += ["## Secret imports (values are never recorded)", ""]
+    lines += _md_table(
+        ["Time (UTC)", "Address", "Source type", "By"],
+        [
+            [e["ts"], f"`{e.get('address')}`", str(e.get("source")), str(e.get("user"))]
+            for e in of("secret-import")
+        ],
+    )
+    lines += ["## Attributes copied from the plan into state (fix)", ""]
+    lines += _md_table(
+        ["Time (UTC)", "Address", "Attributes", "Backup", "By"],
+        [
+            [
+                e["ts"],
+                f"`{e.get('address')}`",
+                ", ".join(e.get("keys", [])),
+                f"`{e.get('backup')}`",
+                str(e.get("user")),
+            ]
+            for e in of("fix")
+        ],
+    )
+    lines += ["## Injected (rebuilt from the plan)", ""]
+    lines += _md_table(
+        ["Time (UTC)", "Addresses", "Backup", "By"],
+        [
+            [
+                e["ts"],
+                "<br>".join(f"`{a}`" for a in e.get("addresses", [])),
+                f"`{e.get('backup')}`",
+                str(e.get("user")),
+            ]
+            for e in of("inject")
+        ],
+    )
+    if of("restore"):
+        lines += ["## Restores", ""]
+        lines += _md_table(
+            ["Time (UTC)", "Restored file", "By"],
+            [[e["ts"], f"`{e.get('file')}`", str(e.get("user"))] for e in of("restore")],
+        )
+    typer.echo("\n".join(lines))
 
 
 # ------------------------------------------------------------------- doctor etc.
