@@ -1,51 +1,96 @@
 name: release
 
-# Push a tag like v0.3.0 to build the wheel and publish a GitHub release with checksums.
-# PyPI is opt-in: configure trusted publishing for this repository on pypi.org, then set
-# the repository variable PUBLISH_TO_PYPI to "true".
+# A version is released when CI is green on main and that version has no release yet.
+# To release: bump `version` in pyproject.toml, add the CHANGELOG entry, merge to main.
+# The tag is created here; nobody pushes tags by hand.
+#
+# Run it manually (workflow_dispatch) to retry, or to publish an existing release to PyPI.
+#
+# PyPI is opt-in. One-time setup:
+#   1. pypi.org -> Your projects -> Publishing -> add a pending trusted publisher:
+#      project `tfstate-rescue`, owner `davidlu1001`, repository `tfstate-rescue`,
+#      workflow `release.yml`, environment `pypi`
+#   2. gh variable set PUBLISH_TO_PYPI --body true -R davidlu1001/tfstate-rescue
+#   3. gh workflow run release.yml -R davidlu1001/tfstate-rescue
 on:
-  push:
-    tags: ["v*"]
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
 jobs:
-  build:
+  release:
+    # Only after the full CI run (unit tests and the rescue against real Terraform and
+    # OpenTofu) has passed for a push to main.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: astral-sh/setup-uv@v6
-      - name: Tag must match the package version
+      - id: version
         run: |
           version=$(uv version --short)
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME != package version $version"; exit 1; }
-      - run: uv sync --locked
-      - run: uv run pytest
-      - run: uv build
-      - run: cd dist && sha256sum * > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist/
-      - name: GitHub release
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md. Verify downloads with SHA256SUMS."
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::v$version is already released - nothing to tag"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build, tag and release
+        if: steps.version.outputs.exists == 'false'
         env:
-          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          uv sync --locked
+          uv run pytest
+          uv build
+          (cd dist && sha256sum * > SHA256SUMS)
+          awk -v v="$VERSION" '/^## /{p = ($2 == v)} p' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! [ -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "::error::CHANGELOG.md has no entry for $VERSION"
+            exit 1
+          fi
+          gh release create "v$VERSION" dist/* \
+            --target "$(git rev-parse HEAD)" \
+            --title "v$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md"
+          echo "::notice::released v$VERSION"
 
   pypi:
-    needs: build
+    needs: release
     if: vars.PUBLISH_TO_PYPI == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
+      contents: read
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist/
       - uses: astral-sh/setup-uv@v6
-      - run: rm -f dist/SHA256SUMS && uv publish
+        with:
+          enable-cache: false
+      # Publish the very files attached to the GitHub release, not a rebuild.
+      - run: >-
+          gh release download "v${{ needs.release.outputs.version }}"
+          --pattern '*.whl' --pattern '*.tar.gz' --dir dist
+      - run: uv publish --check-url https://pypi.org/simple/

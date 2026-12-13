@@ -341,6 +341,10 @@ TFR_REAL_TF=terraform uv run pytest tests/test_integration.py   # full rescue, r
 New profiles and reports from real rescues (sanitised logs, import ID formats) are the
 most useful contributions. See [SECURITY.md](SECURITY.md); never attach real state files.
 
+Releasing: bump `version` in `pyproject.toml` and add the `CHANGELOG.md` entry. Once CI is
+green on `main`, the [release workflow](.github/workflows/release.yml) tags the commit and
+publishes the wheel with checksums.
+
 ## License
 
 [MIT](LICENSE) (c) David Lu

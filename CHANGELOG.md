@@ -16,7 +16,8 @@ Written from the point of view of someone who finds this tool during an incident
 - `examples/local-demo`: lose and rebuild a state on your own machine with no cloud
   account. CI runs it against real Terraform and OpenTofu.
 - `docs/walkthrough.md` with the output of every step, and `docs/troubleshooting.md`.
-- Release workflow: wheel and checksums on a GitHub release for every `v*` tag.
+- Release workflow: when CI is green on main and the version in `pyproject.toml` has no
+  release yet, it tags the commit and publishes the wheel with checksums. PyPI is opt-in.
 
 ### Changed
 - The review diff of `fix` / `inject` shows injected values (it used to mask every
