@@ -53,3 +53,31 @@ def test_round_trips():
         ("c.d", "TODO"),
         ("e.f", ""),
     ]
+
+
+def test_replace_and_forget_phrases():
+    text = "\n".join(
+        [
+            "  # aws_instance.a will be replaced, as requested",
+            "  # aws_instance.b will be replaced due to changes in replace_triggered_by",
+            "  # aws_s3_bucket.c will no longer be managed by OpenTofu, but will not be destroyed",
+        ]
+    )
+    assert parse_log(text).baseline == {
+        ("replace", "aws_instance.a"),
+        ("replace", "aws_instance.b"),
+        ("forget", "aws_s3_bucket.c"),
+    }
+
+
+def test_apply_log_gives_final_ids_and_only_pending_changes():
+    p = parse_log((FIXTURES / "aws-apply.log").read_text(encoding="utf-8"))
+    assert p.resources == {
+        "aws_vpc.main": "vpc-1",  # refreshed, then modified
+        "random_pet.name": "sunny-cat",  # created by this run
+        "aws_instance.web": "i-new",  # destroy-then-create replacement
+        "aws_s3_bucket.cbd": "cbd-new",  # create-before-destroy: deposed object ignored
+    }  # aws_security_group.old was destroyed, so it is gone
+    assert p.baseline == {("create", "aws_eip.pending")}  # the only change that did not happen
+    assert p.applied == 6
+    assert p.conflicts == {}

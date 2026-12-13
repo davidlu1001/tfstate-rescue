@@ -58,6 +58,13 @@ def evaluate(
                     addr,
                     "run `inject` (a create can trigger provisioners or replacements)",
                 )
+            elif in_baseline:
+                f = Finding(
+                    Level.REVIEW,
+                    action,
+                    addr,
+                    "the old plan wanted to create this too - confirm it does not exist yet",
+                )
             else:
                 f = Finding(Level.STOP, action, addr, "not in state - import missing or failed")
         elif action == "update":

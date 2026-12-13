@@ -130,7 +130,7 @@ def attribute_diff(rc: Json) -> Json:
     bs, as_ = c.get("before_sensitive") or {}, c.get("after_sensitive") or {}
 
     def sensitive(k: str) -> bool:
-        return bool(bs.get(k)) or bool(as_.get(k)) or is_secret_key(k)
+        return _any_true(bs.get(k)) or _any_true(as_.get(k)) or is_secret_key(k)
 
     changed, changed_sensitive = [], []
     for k in sorted(after):
@@ -140,15 +140,40 @@ def attribute_diff(rc: Json) -> Json:
             changed_sensitive.append(k)
         else:
             changed.append({"key": k, "before": before.get(k), "after": after.get(k)})
-    unknown = sorted(k for k, v in (c.get("after_unknown") or {}).items() if v is True)
+    unknown = sorted(k for k, v in (c.get("after_unknown") or {}).items() if _any_true(v))
+    # Same value, different sensitivity marks: Terraform reports an in-place update that
+    # changes nothing in the cloud. Normal right after an import; the next apply settles it.
+    marks_only = sorted(
+        k
+        for k in after
+        if before.get(k) == after.get(k) and _any_true(bs.get(k)) != _any_true(as_.get(k))
+    )
     return {
         "address": rc.get("address"),
         "actions": c.get("actions"),
         "replace_paths": c.get("replace_paths", []),
         "changed": changed,
         "changed_sensitive": changed_sensitive,
+        "sensitivity_only": marks_only,
         "unknown_after_apply": unknown,
     }
+
+
+def output_changes(plan: Json) -> list[str]:
+    """Names of root outputs the next apply will write (state has none after a rebuild)."""
+    return sorted(
+        name
+        for name, ch in (plan.get("output_changes") or {}).items()
+        if ch.get("actions") not in (["no-op"], None)
+    )
+
+
+def _any_true(x: Any) -> bool:
+    if isinstance(x, dict):
+        return any(_any_true(v) for v in x.values())
+    if isinstance(x, list):
+        return any(_any_true(v) for v in x)
+    return x is True
 
 
 # --- inject: rebuild non-importable resources from the plan --------------------------
@@ -181,48 +206,127 @@ def _terraform_data(after: Json, rid: str | None) -> Json:
     }
 
 
-def _null_resource(after: Json, rid: str | None) -> Json:
-    return {"id": rid, "triggers": after.get("triggers")}
+def azure_parent_id(resource_id: str) -> str:
+    """Parent of an ARM resource ID: the scope for a top-level type, else the parent resource."""
+    head, sep, tail = resource_id.rpartition("/providers/")
+    if not sep:
+        return ""
+    parts = tail.strip("/").split("/")  # namespace, type, name[, type, name ...]
+    if len(parts) <= 3:
+        return head
+    return f"{head}/providers/{'/'.join(parts[:-2])}"
 
 
 def _azapi_update_resource(after: Json, _rid: str | None) -> Json:
-    rid = after["resource_id"]
-    parent = rid.rsplit("/providers/", 1)[0] if "/providers/" in rid else ""
+    rid = after.get("resource_id")
+    if not rid:
+        raise ValueError("azapi_update_resource needs a known resource_id to be injected")
     return {
         **after,
         "id": rid,
         "name": rid.rstrip("/").split("/")[-1],
-        "parent_id": parent,
+        "parent_id": azure_parent_id(rid),
         "body": dyn(after.get("body")),
         "output": dyn({}),
         "sensitive_body": None,
     }
 
 
+def _generic(after: Json, rid: str | None) -> Json:
+    """For types whose ID is the only value the plan cannot know (null_resource, random_pet)."""
+    return {**after, "id": rid}
+
+
 INJECTORS: dict[str, Callable[[Json, str | None], Json]] = {
     "terraform_data": _terraform_data,
-    "null_resource": _null_resource,
     "azapi_update_resource": _azapi_update_resource,
 }
+# Attributes that may be unknown in the plan and are still safe to rebuild.
+ALLOWED_UNKNOWN: dict[str, frozenset[str]] = {
+    "terraform_data": frozenset({"id", "output"}),
+    "azapi_update_resource": frozenset({"id", "output", "name", "parent_id"}),
+}
+DEFAULT_ALLOWED_UNKNOWN = frozenset({"id"})
+# Built into Terraform itself, so `providers schema` may not list it.
+BUILTIN_SCHEMA_VERSION = {"terraform_data": 0}
+
+
+def unknown_blockers(rc: Json) -> list[str]:
+    """Attributes whose planned value is unknown, so the resource cannot be rebuilt yet.
+
+    Usually they depend on another resource that is not in state: import or inject that
+    one first, then run inject again.
+    """
+    allowed = ALLOWED_UNKNOWN.get(rc["type"], DEFAULT_ALLOWED_UNKNOWN)
+    unknown = rc.get("change", {}).get("after_unknown") or {}
+    return sorted(k for k, v in unknown.items() if k not in allowed and _any_true(v))
+
+
+def _resource_schema(schema: Json, provider: str, rtype: str) -> Json | None:
+    return (
+        schema.get("provider_schemas", {}).get(provider, {}).get("resource_schemas", {}).get(rtype)
+    )
+
+
+def sensitive_paths(sens: Any, typ: Any = "dynamic") -> list[list[Json]]:
+    """Convert a plan's `after_sensitive` value into state `sensitive_attributes` paths."""
+    if sens is True:
+        return [[]]
+    kind = typ[0] if isinstance(typ, list) else typ
+    paths: list[list[Json]] = []
+    if isinstance(sens, dict):
+        for key, sub in sens.items():
+            if kind == "map":
+                step = {"type": "index", "value": {"value": key, "type": "string"}}
+                sub_type = typ[1]
+            else:
+                step = {"type": "get_attr", "value": key}
+                sub_type = typ[1].get(key, "dynamic") if kind == "object" else "dynamic"
+            paths += [[step, *rest] for rest in sensitive_paths(sub, sub_type)]
+    elif isinstance(sens, list) and kind != "set":  # a set cannot be indexed
+        for i, sub in enumerate(sens):
+            step = {"type": "index", "value": {"value": i, "type": "number"}}
+            sub_type = typ[1] if kind == "list" else "dynamic"
+            if kind == "tuple" and i < len(typ[1]):
+                sub_type = typ[1][i]
+            paths += [[step, *rest] for rest in sensitive_paths(sub, sub_type)]
+    return paths
 
 
 def build_entry(rc: Json, ids: dict[str, str], schema: Json) -> Json:
-    rtype = rc["type"]
-    if rtype not in INJECTORS:
-        raise ValueError(f"inject does not know how to build {rtype}")
-    after = rc.get("change", {}).get("after") or {}
-    attrs = INJECTORS[rtype](after, ids.get(rc["address"]))
+    """State entry for one planned-create resource that cannot be imported."""
+    rtype, pname, change = rc["type"], rc["provider_name"], rc.get("change", {})
+    blockers = unknown_blockers(rc)
+    if blockers:
+        raise ValueError(f"{rc['address']}: unknown until apply: {', '.join(blockers)}")
+    after = change.get("after") or {}
+    rid = ids.get(rc["address"]) or None
+    attrs = INJECTORS.get(rtype, _generic)(after, None if rid in ("none", "TODO") else rid)
     if not attrs.get("id"):
         raise ValueError(f"{rc['address']}: no id (is it in the tsv?)")
-    pname = rc["provider_name"]
-    version = (
-        schema.get("provider_schemas", {})
-        .get(pname, {})
-        .get("resource_schemas", {})
-        .get(rtype, {})
-        .get("version", 0)
-    )
-    instance: Json = {"schema_version": version, "attributes": attrs, "sensitive_attributes": []}
+
+    rschema = _resource_schema(schema, pname, rtype)
+    if rschema is not None:
+        version = rschema.get("version", 0)
+    elif rtype in BUILTIN_SCHEMA_VERSION:
+        version = BUILTIN_SCHEMA_VERSION[rtype]
+    else:
+        raise ValueError(
+            f"{rc['address']}: no provider schema for {rtype} (did `terraform init` complete?) "
+            "- cannot tell which schema version to write"
+        )
+    attr_types = {
+        name: spec.get("type", "dynamic")
+        for name, spec in ((rschema or {}).get("block", {}).get("attributes") or {}).items()
+    }
+    marks: list[list[Json]] = []
+    for key, sens in sorted((change.get("after_sensitive") or {}).items()):
+        if attrs.get(key) is None:
+            continue
+        step = {"type": "get_attr", "value": key}
+        marks += [[step, *rest] for rest in sensitive_paths(sens, attr_types.get(key, "dynamic"))]
+
+    instance: Json = {"schema_version": version, "attributes": attrs, "sensitive_attributes": marks}
     if "index" in rc:
         instance["index_key"] = rc["index"]
     entry: Json = {

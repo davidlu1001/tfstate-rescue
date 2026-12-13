@@ -27,7 +27,8 @@ def _stamp() -> str:
 
 class Workspace:
     def __init__(self, root: Path | None = None) -> None:
-        self.root = (root or default_dir()).expanduser()
+        # Absolute: terraform may run in another directory (--chdir) and gets paths from here.
+        self.root = (root or default_dir()).expanduser().resolve()
 
     def ensure(self) -> Path:
         for sub in ("", "snapshots", "backups"):

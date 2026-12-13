@@ -22,7 +22,14 @@ def main(argv: list[str]) -> int:
         if state_list.exists():
             print(state_list.read_text(), end="")
     elif cmd == "state" and argv[1] == "pull":
-        print(Path(env["FAKE_STATE_JSON"]).read_text())
+        text = Path(env["FAKE_STATE_JSON"]).read_text()
+        counter = env.get("FAKE_BUMP_SERIAL_AFTER")  # simulate someone else writing the state
+        if counter:
+            n = int(Path(counter).read_text()) + 1
+            Path(counter).write_text(str(n))
+            if n > 1:
+                text = text.replace('"serial":5', '"serial":9')
+        print(text)
     elif cmd == "state" and argv[1] == "push":
         shutil.copy(argv[-1], env["FAKE_PUSHED"])
     elif cmd == "import":
@@ -41,18 +48,16 @@ def main(argv: list[str]) -> int:
     elif cmd == "show":
         print(Path(env["FAKE_PLAN_JSON"]).read_text())
     elif cmd == "providers":
-        print(
-            json.dumps(
-                {
-                    "format_version": "1.0",
-                    "provider_schemas": {
-                        "registry.terraform.io/azure/azapi": {
-                            "resource_schemas": {"azapi_update_resource": {"version": 2}}
-                        }
-                    },
-                }
-            )
-        )
+        versions = {
+            "registry.terraform.io/azure/azapi": {"azapi_update_resource": 2},
+            "registry.terraform.io/hashicorp/null": {"null_resource": 0},
+            "registry.terraform.io/hashicorp/random": {"random_pet": 0},
+        }
+        schemas = {
+            prov: {"resource_schemas": {t: {"version": v, "block": {}} for t, v in types.items()}}
+            for prov, types in versions.items()
+        }
+        print(json.dumps({"format_version": "1.0", "provider_schemas": schemas}))
     else:
         print(f"fake terraform: unexpected {argv}", file=sys.stderr)
         return 9

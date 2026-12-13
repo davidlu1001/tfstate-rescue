@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,15 +28,19 @@ from tfstate_rescue.state import (
     mask,
     masked_diff,
     merge_entries,
+    output_changes,
     planned_actions,
     resource_change,
     set_attributes,
+    unknown_blockers,
 )
 from tfstate_rescue.terraform import (
     BlockedCommandError,
     Terraform,
     TerraformError,
+    TerraformNotFoundError,
     confirm_push,
+    strip_ansi,
 )
 from tfstate_rescue.verify import Level, evaluate, overall
 from tfstate_rescue.workspace import Workspace
@@ -45,7 +50,7 @@ app = typer.Typer(
     help=(
         "Rebuild a lost or corrupted Terraform state by importing what already exists.\n\n"
         "Read-only towards your cloud: apply and destroy are impossible to run, and the "
-        "only state write (fix / inject) needs a backup and a typed 'yes'."
+        "only direct state write (fix / inject) needs a backup and a typed 'yes'."
     ),
     no_args_is_help=True,
     add_completion=False,
@@ -57,6 +62,25 @@ err = Console(stderr=True, highlight=False, soft_wrap=True)
 
 EXIT_STOP, EXIT_IMPORT_FAILED, EXIT_REVIEW = 1, 2, 3
 F = TypeVar("F", bound=Callable[..., Any])
+EXPECTED_ERRORS = (
+    TerraformError,
+    TerraformNotFoundError,
+    BlockedCommandError,
+    SecretSourceError,
+    ValueError,
+    OSError,
+)
+
+# Accepted before or after the command name: `tfstate-rescue --var-file x import ...`
+# and `tfstate-rescue import ... --var-file x` both work.
+VarFileOpt = Annotated[
+    list[str] | None,
+    typer.Option("--var-file", help="Passed to terraform plan/import. Repeatable."),
+]
+VarOpt = Annotated[
+    list[str] | None,
+    typer.Option("--var", help="name=value, passed to terraform plan/import. Repeatable."),
+]
 
 
 @dataclass
@@ -85,9 +109,17 @@ class Settings:
         err.print(f"[dim]profiles: {', '.join(rules.names)}[/]")
         return rules
 
+    @property
+    def data_dir(self) -> Path:
+        """Terraform's working data directory (.terraform, or TF_DATA_DIR)."""
+        return self.chdir / os.environ.get("TF_DATA_DIR", ".terraform")
+
     def require_init(self) -> None:
-        if not (self.chdir / ".terraform").is_dir():
-            fail("run 'terraform init' first, with the SAME backend as your pipeline")
+        if not self.data_dir.is_dir():
+            fail(
+                f"run '{self.tf.binary} init' in {self.chdir.resolve()} first, "
+                "with the SAME backend as your pipeline"
+            )
 
 
 def fail(msg: str, code: int = 1) -> NoReturn:
@@ -102,14 +134,22 @@ def guarded(fn: F) -> F:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
             return fn(*args, **kwargs)
-        except (TerraformError, BlockedCommandError, SecretSourceError, ValueError, OSError) as exc:
+        except EXPECTED_ERRORS as exc:
             fail(str(exc))
 
     return wrapper  # type: ignore[return-value]
 
 
-def settings(ctx: typer.Context) -> Settings:
-    return ctx.ensure_object(Settings)
+def settings(
+    ctx: typer.Context, var_file: list[str] | None = None, var: list[str] | None = None
+) -> Settings:
+    s = ctx.ensure_object(Settings)
+    s.tf.var_args += _var_args(var_file, var)
+    return s
+
+
+def _var_args(var_file: list[str] | None, var: list[str] | None) -> list[str]:
+    return [f"-var-file={f}" for f in var_file or []] + [f"-var={v}" for v in var or []]
 
 
 def _version(value: bool) -> None:
@@ -121,13 +161,8 @@ def _version(value: bool) -> None:
 @app.callback()
 def main_options(
     ctx: typer.Context,
-    var_file: Annotated[
-        list[str] | None, typer.Option("--var-file", help="Passed to plan/import. Repeatable.")
-    ] = None,
-    var: Annotated[
-        list[str] | None,
-        typer.Option("--var", help="name=value, passed to plan/import. Repeatable."),
-    ] = None,
+    var_file: VarFileOpt = None,
+    var: VarOpt = None,
     chdir: Annotated[
         Path, typer.Option("--chdir", "-C", help="Terraform root module directory.")
     ] = Path(),
@@ -162,9 +197,8 @@ def main_options(
         bool, typer.Option("--version", callback=_version, is_eager=True, help="Show version.")
     ] = False,
 ) -> None:
-    var_args = [f"-var-file={f}" for f in var_file or []] + [f"-var={v}" for v in var or []]
     ctx.obj = Settings(
-        tf=Terraform(binary=tf_bin, var_args=var_args, cwd=chdir),
+        tf=Terraform(binary=tf_bin, var_args=_var_args(var_file, var), cwd=chdir),
         ws=Workspace(work_dir),
         chdir=chdir,
         profiles=[p for item in profile or [] for p in item.split(",") if p],
@@ -190,7 +224,9 @@ NEXT_STEP = {
 @guarded
 def gen(
     ctx: typer.Context,
-    log: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="Old plan/apply log.")],
+    log: Annotated[
+        Path, typer.Argument(exists=True, dir_okay=False, help="Old plan or apply log.")
+    ],
     prefix: Annotated[str, typer.Argument(help="Output prefix, e.g. 'prod'.")],
 ) -> None:
     """Parse a past plan/apply log into an address -> ID map and a baseline."""
@@ -231,29 +267,44 @@ def gen(
         if rows[c]:
             t.add_row(c.value, str(len(rows[c])), NEXT_STEP[c].replace("<prefix>", prefix))
     out.print(t)
-    special = [
-        (c, a) for c in Category if c not in (Category.AUTO, Category.MANUAL) for a, _ in rows[c]
-    ]
-    for c, a in special:
-        out.print(f"  [cyan]{c.value:<10}[/] {escape(a)}")
+    for c in Category:
+        if c not in (Category.AUTO, Category.MANUAL):
+            for a, _ in rows[c]:
+                out.print(f"  [cyan]{c.value:<10}[/] {escape(a)}")
     if parsed.data_sources:
         out.print(f"[dim]{parsed.data_sources} data sources ignored (nothing to import)[/]")
+    if parsed.applied:
+        out.print(f"[dim]apply log: {parsed.applied} applied change(s) taken into account[/]")
     for a, ids in parsed.conflicts.items():
         err.print(
             f"[yellow]WARN[/] {escape(a)} has {len(ids)} different IDs "
             "- more than one run in the log?"
         )
+    risky = sorted(a for act, a in parsed.baseline if act in {"replace", "delete"})
+    if risky:
+        err.print(
+            f"[yellow]WARN[/] the old plan already wanted to replace/destroy {len(risky)} "
+            "resource(s); verify will STOP on them until you decide:"
+        )
+        for a in risky:
+            err.print(f"       {escape(a)}")
     out.print(
         f"wrote {prefix}.tsv, {prefix}.baseline"
         + (f", {manual_path}" if rows[Category.MANUAL] else "")
     )
     if parsed.baseline:
-        out.print(
-            f"old plan already wanted {len(parsed.baseline)} change(s) - see {prefix}.baseline"
-        )
+        out.print(f"{len(parsed.baseline)} change(s) were still pending - see {prefix}.baseline")
 
 
 # ------------------------------------------------------------------------ import
+def _snapshot(s: Settings) -> None:
+    """Keep a private copy of the state after a write. Never fails the command."""
+    try:
+        s.ws.snapshot(s.tf.state_pull())
+    except EXPECTED_ERRORS as exc:
+        err.print(f"[yellow]WARN[/] could not snapshot the state: {escape(str(exc)[:200])}")
+
+
 @app.command("import")
 @guarded
 def import_cmd(
@@ -262,9 +313,11 @@ def import_cmd(
     dry_run: Annotated[
         bool, typer.Option("--dry-run", "-n", help="Print the commands, run nothing.")
     ] = False,
+    var_file: VarFileOpt = None,
+    var: VarOpt = None,
 ) -> None:
     """terraform import every line (idempotent and resumable)."""
-    s = settings(ctx)
+    s = settings(ctx, var_file, var)
     s.require_init()
     rows = read_tsv(tsv.read_text(encoding="utf-8"))
     rules = s.rules([a for a, _ in rows])
@@ -294,10 +347,11 @@ def import_cmd(
                 out.print(f"[green]IMPORT[/]  {label}")
                 n["imported"] += 1
                 existing.add(addr)
-                s.ws.snapshot(s.tf.state_pull())
+                _snapshot(s)
             else:
                 out.print(f"[red]FAILED[/]  {label}")
-                for line in (res.stderr or res.stdout).strip().splitlines()[-6:]:
+                tail = strip_ansi(res.stderr or res.stdout).strip().splitlines()[-6:]
+                for line in tail:
                     out.print(f"        [dim]{escape(line)}[/]")
                 failed.append((addr, rid))
                 n["failed"] += 1
@@ -317,17 +371,16 @@ def import_cmd(
 def secret(
     ctx: typer.Context,
     address: Annotated[str, typer.Argument(help="e.g. module.db.random_password.admin")],
-    source: Annotated[
-        str,
-        typer.Argument(help="Where to read the value (sources listed above)."),
-    ],
+    source: Annotated[str, typer.Argument(help="Where to read the value (sources listed above).")],
+    var_file: VarFileOpt = None,
+    var: VarOpt = None,
 ) -> None:
     """Import a resource whose import ID is a secret value (never printed).
 
     Sources: az-kv:VAULT/NAME, aws-sm:SECRET_ID or aws-sm:SECRET_ID#JSON_KEY,
     aws-ssm:PARAMETER, gcp-sm:NAME or gcp-sm:NAME@PROJECT, env:VAR, prompt.
     """
-    s = settings(ctx)
+    s = settings(ctx, var_file, var)
     s.require_init()
     if address in s.tf.state_list():
         out.print(f"[dim]HAVE    {escape(address)}[/]")
@@ -335,9 +388,9 @@ def secret(
     value = fetch(source)
     res = s.tf.import_resource(address, value)
     if res.returncode != 0:
-        path = s.ws.write_log("secret.err", redact(res.stderr + res.stdout, value))
+        path = s.ws.write_log("secret.err", redact(strip_ansi(res.stderr + res.stdout), value))
         fail(f"import failed, details (secret redacted) in {path}")
-    s.ws.snapshot(s.tf.state_pull())
+    _snapshot(s)
     out.print(f"[green]IMPORTED[/] {escape(address)} (value from {escape(source)}, not printed)")
 
 
@@ -352,9 +405,11 @@ def verify(
     baseline: Annotated[
         Path, typer.Argument(exists=True, dir_okay=False, help="<prefix>.baseline from gen.")
     ],
+    var_file: VarFileOpt = None,
+    var: VarOpt = None,
 ) -> None:
     """Read-only plan + safety rules. Exit 0 clean, 3 review, 1 stop."""
-    s = settings(ctx)
+    s = settings(ctx, var_file, var)
     s.require_init()
     base = read_baseline(baseline.read_text(encoding="utf-8"))
     log_path = baseline.with_name(f"{baseline.name.removesuffix('.baseline')}.verify.log")
@@ -379,6 +434,13 @@ def verify(
         st = LEVEL_STYLE[f.level]
         t.add_row(f"[{st}]{f.level.name}[/]", f.action, escape(f.address), f.reason)
     out.print(t)
+    outputs = output_changes(plan)
+    if outputs:
+        out.print(
+            f"[dim]{len(outputs)} root output(s) are not in the rebuilt state; the next apply "
+            "writes them back (no resource change). Anything reading them through "
+            "terraform_remote_state sees them only after that apply.[/]"
+        )
     result = overall(findings)
     if result is Level.STOP:
         out.print("[bold red]STOP[/] fix the items above. Nobody runs apply until verify is clean.")
@@ -412,14 +474,17 @@ def _target_change(s: Settings, address: str) -> dict[str, Any]:
 def diff(
     ctx: typer.Context,
     address: Annotated[str, typer.Argument(help="Resource instance address.")],
+    var_file: VarFileOpt = None,
+    var: VarOpt = None,
 ) -> None:
     """Show which attributes would change for one resource (secret values withheld)."""
-    s = settings(ctx)
+    s = settings(ctx, var_file, var)
     s.require_init()
     out.print_json(json.dumps(attribute_diff(_target_change(s, address)), default=str))
 
 
 def guarded_push(s: Settings, before: dict[str, Any], after: dict[str, Any], label: str) -> bool:
+    """The only path to `state push`: backup, masked diff, typed 'yes', unchanged state."""
     backup = s.ws.backup(before, label)
     out.print("whole-state diff (secret values masked):")
     out.print(Syntax(masked_diff(before, after) or "(no change)", "diff", theme="ansi_dark"))
@@ -431,6 +496,8 @@ def guarded_push(s: Settings, before: dict[str, Any], after: dict[str, Any], lab
     if confirmation is None:
         out.print(f"Not pushed. Backup kept: {backup}")
         return False
+    if s.tf.state_pull() != before:
+        fail("the state changed while you were reviewing - nothing pushed. Run the command again.")
     with s.ws.tempdir() as d:
         path = d / "state.json"
         path.write_text(json.dumps(after, indent=2))
@@ -446,6 +513,8 @@ def fix(
     ctx: typer.Context,
     address: Annotated[str, typer.Argument(help="Resource instance address.")],
     keys: Annotated[list[str], typer.Argument(help="Top-level attributes to copy from the plan.")],
+    var_file: VarFileOpt = None,
+    var: VarOpt = None,
 ) -> None:
     """Copy planned values of attributes the cloud cannot return into state.
 
@@ -453,13 +522,20 @@ def fix(
     create_mode, schema_validation_enabled, temporary_name_for_rotation, ...).
     Backup + diff + typed 'yes' before anything is written.
     """
-    s = settings(ctx)
+    s = settings(ctx, var_file, var)
     s.require_init()
-    after_vals = _target_change(s, address).get("change", {}).get("after") or {}
-    values = {k: after_vals.get(k) for k in keys}
-    nulls = [k for k, v in values.items() if v is None]
-    if nulls:
-        err.print(f"[yellow]WARN[/] null/unknown planned value for: {', '.join(nulls)}")
+    change = _target_change(s, address).get("change", {})
+    planned = change.get("after") or {}
+    unknown = change.get("after_unknown") or {}
+    not_planned = [k for k in keys if k not in planned]
+    if not_planned:
+        # Writing an attribute the schema does not have would make the state unreadable.
+        why = [
+            f"{k} ({'known only after apply' if unknown.get(k) else 'no such attribute'})"
+            for k in not_planned
+        ]
+        fail(f"cannot fix {', '.join(why)} on {address} - check the keys with `diff`")
+    values = {k: planned[k] for k in keys}
     out.print(f"will set on {escape(address)}:")
     out.print_json(json.dumps(mask(values), default=str))
     before = s.tf.state_pull()
@@ -473,78 +549,125 @@ def inject(
     ctx: typer.Context,
     tsv: Annotated[
         Path,
-        typer.Argument(
-            exists=True, dir_okay=False, help="<prefix>.tsv from gen (for original IDs)."
-        ),
+        typer.Argument(exists=True, dir_okay=False, help="<prefix>.tsv from gen (original IDs)."),
     ],
+    var_file: VarFileOpt = None,
+    var: VarOpt = None,
 ) -> None:
-    """Write non-importable terraform_data / null_resource / azapi_update_resource into state."""
-    s = settings(ctx)
+    """Write resources that cannot be imported into state, rebuilt from the plan.
+
+    Covers terraform_data, null_resource, random_pet and azapi_update_resource. A resource
+    whose inputs depend on something that is not in state yet is left for the next run:
+    run inject again until it reports nothing left (exit 3 means more remain).
+    """
+    s = settings(ctx, var_file, var)
     s.require_init()
     ids = dict(read_tsv(tsv.read_text(encoding="utf-8")))
     rules = s.rules(list(ids))
-    addrs = [a for a in ids if rules.category(resource_type(a)) is Category.INJECT]
-    if not addrs:
+    candidates = [a for a in ids if rules.category(resource_type(a)) is Category.INJECT]
+    if not candidates:
         fail(f"no injectable resources in {tsv}")
-    already = sorted(set(addrs) & set(s.tf.state_list()))
-    if already:
-        fail(f"already in state: {', '.join(already)}")
+    in_state = set(s.tf.state_list())
+    todo = [a for a in candidates if a not in in_state]
+    for a in candidates:
+        if a in in_state:
+            out.print(f"[dim]HAVE    {escape(a)}[/]")
+    if not todo:
+        out.print("nothing left to inject.")
+        return
+    before = s.tf.state_pull()
+    if not before.get("lineage"):
+        fail("the state is empty - import at least one resource first, then inject")
 
     with s.ws.tempdir() as d:
         plan_file = d / "inject.tfplan"
-        out.print(f"read-only targeted plan for {len(addrs)} resource(s) ...")
-        s.tf.plan(plan_file, targets=addrs, lock=False)
+        out.print(f"read-only targeted plan for {len(todo)} resource(s) ...")
+        s.tf.plan(plan_file, targets=todo, lock=False)
         plan = s.tf.show_json(plan_file)
     schema = s.tf.providers_schema()
-    wanted = set(addrs)
-    entries = [
-        build_entry(rc, ids, schema)
-        for rc in plan.get("resource_changes", [])
-        if rc["address"] in wanted
-    ]
-    if len(entries) != len(addrs):
-        fail(f"built {len(entries)} entries, expected {len(addrs)} (missing from the plan?)")
+    changes = {rc["address"]: rc for rc in plan.get("resource_changes", [])}
+    ready: list[str] = []
+    entries: list[dict[str, Any]] = []
+    blocked: dict[str, list[str]] = {}
+    for addr in todo:
+        rc = changes.get(addr)
+        if rc is None:
+            fail(f"{addr} is not in the plan - was it removed from the configuration?")
+        actions = rc.get("change", {}).get("actions")
+        if actions != ["create"]:
+            fail(f"{addr}: expected a planned create, got {actions}")
+        waiting = unknown_blockers(rc)
+        if waiting:
+            blocked[addr] = waiting
+        else:
+            entries.append(build_entry(rc, ids, schema))
+            ready.append(addr)
+
+    for addr, waiting in blocked.items():
+        out.print(
+            f"[yellow]WAIT[/]    {escape(addr)}  ({', '.join(waiting)} not known yet - "
+            "depends on something that is not in state)"
+        )
+    if not entries:
+        fail("nothing can be injected yet: import or inject what these depend on first")
 
     t = Table(title="entries to add", title_justify="left")
-    for col in ("address", "id", "schema"):
-        t.add_column(col)
-    for e in entries:
+    t.add_column("address", overflow="fold")
+    t.add_column("id", overflow="fold")
+    t.add_column("schema", justify="right")
+    for addr, e in zip(ready, entries, strict=True):
         inst = e["instances"][0]
-        t.add_row(
-            escape(
-                f"{e.get('module', '')} {e['type']}.{e['name']} {inst.get('index_key', '')}".strip()
-            ),
-            escape(str(inst["attributes"]["id"])),
-            str(inst["schema_version"]),
-        )
+        t.add_row(escape(addr), escape(str(inst["attributes"]["id"])), str(inst["schema_version"]))
     out.print(t)
-    before = s.tf.state_pull()
-    guarded_push(s, before, merge_entries(before, entries), "inject")
+    pushed = guarded_push(s, before, merge_entries(before, entries), "inject")
+    if blocked:
+        if pushed:
+            out.print(f"{len(blocked)} resource(s) left - run inject again.")
+        raise typer.Exit(EXIT_REVIEW)
 
 
 # ------------------------------------------------------------------- doctor etc.
+CREDENTIAL_VARS = (
+    "ARM_CLIENT_ID",
+    "ARM_SUBSCRIPTION_ID",
+    "ARM_USE_MSI",
+    "ARM_USE_OIDC",
+    "AWS_PROFILE",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_ROLE_ARN",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CREDENTIALS",
+)
+
+
 @app.command()
 @guarded
 def doctor(ctx: typer.Context) -> None:
-    """Check the tool chain, backend, profiles and credentials before a rescue."""
+    """Check the tool chain, backend, profiles and credential variables before a rescue."""
     s = settings(ctx)
     t = Table(show_header=False)
     t.add_column(style="bold")
-    t.add_column()
+    t.add_column(overflow="fold")
     t.add_row("tfstate-rescue", __version__)
+    usable = True
     try:
         t.add_row(s.tf.binary, s.tf.version())
-    except (OSError, TerraformError) as exc:
+    except (TerraformNotFoundError, TerraformError, OSError) as exc:
+        usable = False
         t.add_row(s.tf.binary, f"[red]not usable: {escape(str(exc))}[/]")
-    meta = s.chdir / ".terraform" / "terraform.tfstate"
+    initialised = s.data_dir.is_dir()
+    meta = s.data_dir / "terraform.tfstate"
     if meta.is_file():
         backend = (json.loads(meta.read_text()).get("backend") or {}).get("type", "local")
     else:
-        backend = "local (default)" if (s.chdir / ".terraform").is_dir() else "not initialised"
+        backend = "local (default)" if initialised else "not initialised - run init first"
     t.add_row("backend", backend)
-    state_addrs = s.tf.state_list() if (s.chdir / ".terraform").is_dir() else []
+    state_addrs = s.tf.state_list() if usable and initialised else []
     t.add_row("state", f"{len(state_addrs)} addresses")
     t.add_row("profiles", ", ".join(s.rules(state_addrs).names))
+    names = [v for v in CREDENTIAL_VARS if os.environ.get(v)]
+    names += sorted(v for v in os.environ if v.startswith("TF_VAR_"))
+    t.add_row("credential vars", ", ".join(names) or "none set (fine if you use az login / SSO)")
     t.add_row("private dir", f"{s.ws.ensure()} (0700)")
     out.print(t)
     if backend.startswith("local"):
@@ -552,16 +675,18 @@ def doctor(ctx: typer.Context) -> None:
             "[yellow]WARN[/] local backend: the state lives on one disk. After the rescue, "
             "move it to a remote backend with versioning and soft delete."
         )
+    if not usable:
+        raise typer.Exit(1)
 
 
 @app.command("profiles")
+@guarded
 def profiles_cmd(
     show: Annotated[str | None, typer.Option("--show", help="Print one built-in profile.")] = None,
 ) -> None:
     """List the built-in resource-type profiles."""
     if show:
-        p = prof.load_builtin(show)
-        out.print_json(json.dumps(p.__dict__))
+        out.print_json(json.dumps(prof.load_builtin(show).__dict__))
         return
     t = Table()
     for col in ("profile", "description", "status"):

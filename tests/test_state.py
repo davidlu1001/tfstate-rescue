@@ -4,13 +4,17 @@ import pytest
 
 from tfstate_rescue.state import (
     attribute_diff,
+    azure_parent_id,
     build_entry,
     count_instances,
     mask,
     masked_diff,
     merge_entries,
+    output_changes,
     planned_actions,
+    sensitive_paths,
     set_attributes,
+    unknown_blockers,
 )
 
 from .conftest import FIXTURES
@@ -109,6 +113,7 @@ def test_build_and_merge_inject_entries(state, inject_plan):
         "value": "1.35",
         "type": "string",
     }
+    assert td["instances"][0]["schema_version"] == 0  # built in: not in the provider schema
     assert az["instances"][0]["schema_version"] == 2
     assert az["instances"][0]["index_key"] == 0
     attrs = az["instances"][0]["attributes"]
@@ -136,15 +141,126 @@ def test_build_and_merge_inject_entries(state, inject_plan):
 def test_build_entry_needs_id(inject_plan):
     with pytest.raises(ValueError, match="no id"):
         build_entry(inject_plan["resource_changes"][0], {}, {})
+    with pytest.raises(ValueError, match="no id"):
+        build_entry(inject_plan["resource_changes"][0], {"x": "none"}, {})
 
 
-def test_build_entry_unknown_type():
+NULL = "registry.terraform.io/hashicorp/null"
+NULL_SCHEMA = {
+    "provider_schemas": {
+        NULL: {
+            "resource_schemas": {
+                "null_resource": {
+                    "version": 0,
+                    "block": {"attributes": {"triggers": {"type": ["map", "string"]}}},
+                }
+            }
+        }
+    }
+}
+
+
+def null_rc(**change):
+    base = {"actions": ["create"], "after": {"triggers": {"k": "v"}}, "after_unknown": {"id": True}}
+    return {
+        "address": "null_resource.boot",
+        "type": "null_resource",
+        "name": "boot",
+        "provider_name": NULL,
+        "change": {**base, **change},
+    }
+
+
+def test_generic_injector_for_id_only_resources():
+    e = build_entry(null_rc(), {"null_resource.boot": "42"}, NULL_SCHEMA)
+    assert e["instances"][0]["attributes"] == {"triggers": {"k": "v"}, "id": "42"}
+    assert e["provider"] == f'provider["{NULL}"]'
+    assert "module" not in e
+
+
+def test_unknown_inputs_block_injection():
+    rc = null_rc(after={}, after_unknown={"id": True, "triggers": {"k": True}})
+    assert unknown_blockers(rc) == ["triggers"]
+    with pytest.raises(ValueError, match="unknown until apply: triggers"):
+        build_entry(rc, {"null_resource.boot": "42"}, NULL_SCHEMA)
+    # known-but-nested "false" entries are not blockers
+    assert unknown_blockers(null_rc(after_unknown={"id": True, "triggers": {"k": False}})) == []
+
+
+def test_schema_version_is_required_for_provider_resources():
+    with pytest.raises(ValueError, match="no provider schema"):
+        build_entry(null_rc(), {"null_resource.boot": "42"}, {})
+
+
+def test_sensitivity_marks_are_carried_into_state():
+    rc = null_rc(after_sensitive={"triggers": {"k": True}, "id": False})
+    e = build_entry(rc, {"null_resource.boot": "42"}, NULL_SCHEMA)
+    assert e["instances"][0]["sensitive_attributes"] == [
+        [
+            {"type": "get_attr", "value": "triggers"},
+            {"type": "index", "value": {"value": "k", "type": "string"}},
+        ]
+    ]
+
+
+def test_sensitive_paths_shapes():
+    assert sensitive_paths(True) == [[]]
+    assert sensitive_paths(False) == []
+    assert sensitive_paths({"a": {"b": True}}) == [
+        [{"type": "get_attr", "value": "a"}, {"type": "get_attr", "value": "b"}]
+    ]
+    assert sensitive_paths([False, True], ["list", "string"]) == [
+        [{"type": "index", "value": {"value": 1, "type": "number"}}]
+    ]
+    assert sensitive_paths([True], ["set", "string"]) == []
+
+
+@pytest.mark.parametrize(
+    ("rid", "parent"),
+    [
+        (
+            "/subscriptions/s/resourceGroups/rg/providers/Microsoft.X/clusters/c",
+            "/subscriptions/s/resourceGroups/rg",
+        ),
+        (
+            "/subscriptions/s/resourceGroups/rg/providers/Microsoft.X/clusters/c/agentPools/p",
+            "/subscriptions/s/resourceGroups/rg/providers/Microsoft.X/clusters/c",
+        ),
+        (
+            "/subscriptions/s/providers/Microsoft.Authorization/roleAssignments/r",
+            "/subscriptions/s",
+        ),
+        ("not-an-arm-id", ""),
+    ],
+)
+def test_azure_parent_id(rid, parent):
+    assert azure_parent_id(rid) == parent
+
+
+def test_azapi_needs_resource_id(inject_plan):
+    rc = inject_plan["resource_changes"][1]
+    rc["change"]["after"].pop("resource_id")
+    with pytest.raises(ValueError, match="resource_id"):
+        build_entry(rc, {}, {"provider_schemas": {}})
+
+
+def test_diff_reports_sensitivity_only_changes():
     rc = {
         "address": "x_y.z",
-        "type": "x_y",
-        "name": "z",
-        "provider_name": "p",
-        "change": {"after": {}},
+        "change": {
+            "actions": ["update"],
+            "before": {"settings": {"k": "v"}},
+            "after": {"settings": {"k": "v"}},
+            "before_sensitive": {"settings": {}},
+            "after_sensitive": {"settings": {"k": True}},
+        },
     }
-    with pytest.raises(ValueError, match="does not know"):
-        build_entry(rc, {}, {})
+    d = attribute_diff(rc)
+    assert d["changed"] == []
+    assert d["sensitivity_only"] == ["settings"]
+
+
+def test_output_changes():
+    plan = {"output_changes": {"a": {"actions": ["create"]}, "b": {"actions": ["no-op"]}}}
+    assert output_changes(plan) == ["a"]
+    assert output_changes({}) == []

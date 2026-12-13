@@ -20,6 +20,12 @@ def test_builtin_profiles_load():
     [
         ("azurerm_resource_group", Category.AUTO),
         ("random_password", Category.SECRET),
+        ("random_string", Category.AUTO),  # its ID in the log is the value
+        ("random_pet", Category.INJECT),
+        ("null_resource", Category.INJECT),
+        ("random_shuffle", Category.NO_IMPORT),
+        ("random_integer", Category.MANUAL),
+        ("aws_db_instance", Category.MANUAL),  # provider v5+: state ID is not the identifier
         ("terraform_data", Category.INJECT),
         ("azapi_update_resource", Category.INJECT),
         ("azurecaf_name", Category.STATE_ONLY),
@@ -53,6 +59,8 @@ def test_unknown_profile():
 BASE = {
     ("update", "module.st.azurerm_storage_account.this"),
     ("update", "module.kv.azurerm_key_vault.this"),
+    ("create", "aws_eip.pending"),
+    ("create", "aws_kms_key.pending"),
 }
 
 
@@ -70,6 +78,8 @@ BASE = {
         ("delete", "aws_vpc.main", Level.STOP),
         ("create", "module.st.azurerm_storage_account.new", Level.STOP),
         ("create", "random_password.db", Level.STOP),
+        ("create", "aws_eip.pending", Level.REVIEW),  # the old plan had not created it yet
+        ("create", "aws_kms_key.pending", Level.STOP),  # critical types never get a pass
         ("forget", "aws_vpc.main", Level.STOP),
     ],
 )
@@ -83,3 +93,21 @@ def test_overall_and_exit_codes(rules):
     fs = evaluate([("update", "a_b.c"), ("delete", "a_b.d")], set(), rules)
     assert overall(fs) is Level.STOP
     assert (int(Level.OK), int(Level.STOP), int(Level.REVIEW)) == (0, 1, 3)
+
+
+def test_profile_file_validation(tmp_path):
+    from tfstate_rescue.profiles import load_file
+
+    good = tmp_path / "ok.toml"
+    good.write_text('name = "acme"\ncritical = ["x_*"]\n[import_ids]\nx_y = "<a>/<b>"\n')
+    assert load_file(good).critical == ["x_*"]
+    for body in (
+        'critical = ["x"]',
+        'name = "a"\ncritical = "x_y"',
+        'name = "a"\nbogus = 1',
+        'name = "a"\n[import_ids]\nx = 1',
+    ):
+        bad = tmp_path / "bad.toml"
+        bad.write_text(body)
+        with pytest.raises(ValueError, match=r"bad\.toml"):
+            load_file(bad)

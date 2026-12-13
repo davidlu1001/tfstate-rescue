@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -38,9 +39,21 @@ class BlockedCommandError(RuntimeError):
     """Raised for any Terraform command outside the allowlist."""
 
 
+class TerraformNotFoundError(RuntimeError):
+    """The terraform / tofu binary is not on PATH."""
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def strip_ansi(text: str) -> str:
+    return _ANSI.sub("", text)
+
+
 class TerraformError(RuntimeError):
     def __init__(self, args: Sequence[str], result: subprocess.CompletedProcess[str]) -> None:
-        tail = "\n".join((result.stderr or result.stdout or "").strip().splitlines()[-15:])
+        output = strip_ansi(result.stderr or result.stdout or "")
+        tail = "\n".join(output.strip().splitlines()[-15:])
         super().__init__(
             f"terraform {' '.join(args[:2])} failed (exit {result.returncode}):\n{tail}"
         )
@@ -88,16 +101,21 @@ class Terraform:
         self, args: Sequence[str], *, check: bool = True, timeout: float | None = None
     ) -> subprocess.CompletedProcess[str]:
         env = {**os.environ, "TF_INPUT": "0", "TF_IN_AUTOMATION": "1"}
-        result = subprocess.run(
-            [self.binary, *args],
-            cwd=self.cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout,
-        )
+        try:
+            result = subprocess.run(
+                [self.binary, *args],
+                cwd=self.cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+            )
+        except FileNotFoundError as exc:
+            raise TerraformNotFoundError(
+                f"'{self.binary}' not found in PATH (use --tf-bin to point at terraform or tofu)"
+            ) from exc
         if check and result.returncode != 0:
             raise TerraformError(args, result)
         return result
@@ -112,12 +130,23 @@ class Terraform:
 
     def import_resource(self, address: str, resource_id: str) -> subprocess.CompletedProcess[str]:
         return self.run(
-            ["import", *self.var_args, "-input=false", "-lock=true", address, resource_id],
+            # Flag parsing stops at the first positional argument, so an ID that starts
+            # with "-" (possible for a random_password) is still read as the ID.
+            [
+                "import",
+                *self.var_args,
+                "-input=false",
+                "-lock=true",
+                "-no-color",
+                address,
+                resource_id,
+            ],
             check=False,
         )
 
     def plan(self, out: Path, targets: Sequence[str] = (), *, lock: bool = True) -> str:
-        args = ["plan", *self.var_args, "-input=false", f"-lock={str(lock).lower()}", f"-out={out}"]
+        args = ["plan", *self.var_args, "-input=false", "-no-color"]
+        args += [f"-lock={str(lock).lower()}", f"-out={out}"]
         args += [f"-target={t}" for t in targets]
         return self.run(args).stdout
 

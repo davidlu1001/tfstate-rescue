@@ -1,0 +1,47 @@
+{
+ "format_version": "1.2",
+ "resource_changes": [
+  {
+   "address": "random_pet.name",
+   "type": "random_pet",
+   "name": "name",
+   "provider_name": "registry.terraform.io/hashicorp/random",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "keepers": null,
+     "length": 2,
+     "prefix": null,
+     "separator": "-"
+    },
+    "after_unknown": {
+     "id": true
+    },
+    "after_sensitive": {}
+   }
+  },
+  {
+   "address": "null_resource.boot",
+   "type": "null_resource",
+   "name": "boot",
+   "provider_name": "registry.terraform.io/hashicorp/null",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {},
+    "after_unknown": {
+     "id": true,
+     "triggers": {
+      "pet": true
+     }
+    },
+    "after_sensitive": {}
+   }
+  }
+ ]
+}

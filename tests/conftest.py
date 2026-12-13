@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,3 +66,13 @@ def fake_tf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeTF:
 @pytest.fixture
 def runner() -> CliRunner:
     return CliRunner()
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """On GitHub Actions, surface each failure as an annotation on the run."""
+    if report.failed and os.environ.get("GITHUB_ACTIONS"):
+        text = str(report.longrepr)[-6000:]
+        for raw, enc in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+            text = text.replace(raw, enc)
+        sys.__stdout__.write(f"\n::error title={report.nodeid}::{text}\n")
+        sys.__stdout__.flush()

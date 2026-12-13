@@ -3,9 +3,10 @@
 A profile is a small TOML file (see the built-in ones next to this module). The
 merged rules decide, per resource type, how a rescue treats it:
 
-    no_import  -> cannot be imported; verify STOPs on a create
+    no_import  -> cannot be imported or rebuilt; verify STOPs on a create
     secret     -> import ID is a secret value (random_password) -> `secret` command
-    inject     -> rebuilt in state from the plan (terraform_data, azapi_update_resource)
+    inject     -> rebuilt in state from the plan (terraform_data, null_resource, random_pet,
+                  azapi_update_resource)
     state_only -> lives only in state; a planned create is harmless
     manual     -> state ID != import ID (listed in [import_ids]) -> you provide the ID
     auto       -> imported with the ID from the log
@@ -59,6 +60,15 @@ class Profile:
         unknown = set(data) - known
         if unknown:
             raise ValueError(f"{origin}: unknown keys {sorted(unknown)}")
+        for key, value in data.items():
+            if key == "import_ids":
+                ok = isinstance(value, dict) and all(isinstance(v, str) for v in value.values())
+            elif key in ("name", "description", "status"):
+                ok = isinstance(value, str)
+            else:
+                ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+            if not ok:
+                raise ValueError(f"{origin}: '{key}' has the wrong type")
         return cls(**data)
 
 

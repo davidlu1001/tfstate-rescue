@@ -2,11 +2,14 @@ name: ci
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -25,3 +28,27 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest --cov=tfstate_rescue --cov-report=term-missing
+
+  # A full rescue against real binaries. Local providers only: no cloud account.
+  integration:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [terraform, tofu]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - if: matrix.tool == 'terraform'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - if: matrix.tool == 'tofu'
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_wrapper: false
+      - run: uv sync --locked
+      - run: ${{ matrix.tool }} version
+      - run: uv run pytest tests/test_integration.py -v
+        env:
+          TFR_REAL_TF: ${{ matrix.tool }}
