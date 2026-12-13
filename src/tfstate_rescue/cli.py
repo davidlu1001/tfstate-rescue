@@ -339,7 +339,7 @@ def import_cmd(
             n["have"] += 1
         elif dry_run:
             cmd = " ".join([s.tf.binary, "import", *s.tf.var_args, "-input=false", "-lock=true"])
-            out.print(f"DRY     {escape(cmd)} '{label}' '{escape(rid)}'")
+            out.print(f"DRY     {escape(cmd)} -- '{label}' '{escape(rid)}'")
         else:
             res = s.tf.import_resource(addr, rid)
             s.ws.write_log("last_import.log", res.stdout + res.stderr)

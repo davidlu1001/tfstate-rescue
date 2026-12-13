@@ -129,20 +129,10 @@ class Terraform:
         return self.run(["version"]).stdout.splitlines()[0]
 
     def import_resource(self, address: str, resource_id: str) -> subprocess.CompletedProcess[str]:
-        return self.run(
-            # Flag parsing stops at the first positional argument, so an ID that starts
-            # with "-" (possible for a random_password) is still read as the ID.
-            [
-                "import",
-                *self.var_args,
-                "-input=false",
-                "-lock=true",
-                "-no-color",
-                address,
-                resource_id,
-            ],
-            check=False,
-        )
+        # "--" ends option parsing. Without it OpenTofu reads an ID that starts with "-"
+        # (possible for a generated password) as a flag, and echoes it in the error.
+        flags = [*self.var_args, "-input=false", "-lock=true", "-no-color"]
+        return self.run(["import", *flags, "--", address, resource_id], check=False)
 
     def plan(self, out: Path, targets: Sequence[str] = (), *, lock: bool = True) -> str:
         args = ["plan", *self.var_args, "-input=false", "-no-color"]

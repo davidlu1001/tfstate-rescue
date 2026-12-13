@@ -57,6 +57,7 @@ def test_import_dry_run_then_real_then_idempotent(fake_tf, runner):
     imports = [c for c in fake_tf.calls() if c[0] == "import"]
     assert imports[0][:4] == ["import", "-var-file=qa.tfvars", "-input=false", "-lock=true"]
     assert "-no-color" in imports[0]
+    assert imports[0][-3] == "--"  # so an ID starting with "-" is never read as a flag
 
     private = fake_tf.root / "private"
     assert stat.S_IMODE(private.stat().st_mode) == 0o700
