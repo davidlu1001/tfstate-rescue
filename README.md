@@ -4,108 +4,132 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 
-**Your Terraform state is gone. Your infrastructure is not. Rebuild the state - without touching production.**
+**Recover a lost, deleted or corrupted Terraform state file - without recreating or
+changing your infrastructure.**
 
-`tfstate-rescue` rebuilds a lost or corrupted Terraform/OpenTofu state by importing the
-resources that already exist, mapped onto **the code you already have**: your modules,
-your `for_each` keys, your addresses. Then it checks the result against the plan you had
-before the incident, so you know whether an `apply` is safe.
+`tfstate-rescue` is a command-line tool for Terraform and OpenTofu. When
+`terraform.tfstate` is gone and there is no backup, it rebuilds the state by importing
+the resources that still exist, onto **the code you already have** (your modules, your
+`for_each` keys, your addresses), and then checks the result against the plan you had
+before the incident.
 
-It is **read-only towards your cloud by construction**: `apply` and `destroy` cannot be
-executed, and the only direct state write needs a backup plus a human typing `yes`.
+It is read-only towards your cloud by construction: it cannot run `apply` or `destroy`,
+and every direct write to the state needs a backup plus a person typing `yes`.
 
-> **Where this comes from.** Four local state files (two environments, a general stack
-> and an AKS stack, ~150 resources) were wiped from a CI agent and rebuilt with zero
-> changes to cloud resources. That rescue was done with shell scripts; the method and the
-> Azure rules in this tool come from it. Write-up: [davidlu1001.me](https://davidlu1001.me)
->
-> **How far to trust it.** This Python tool is the rewrite of those scripts and is young.
-> CI runs a complete rescue against real Terraform and OpenTofu binaries on every commit
-> (local providers, no cloud). It has not yet been through a cloud incident of its own,
-> so start with `--dry-run` and read every `REVIEW` line.
+## Is this your situation?
 
----
+- `terraform plan` suddenly says `Plan: 152 to add, 0 to change, 0 to destroy` for
+  infrastructure that is already running.
+- An apply failed with `A resource with the ID "..." already exists - to be managed via
+  Terraform this resource needs to be imported into the State` (Azure) or
+  `EntityAlreadyExists` / `BucketAlreadyOwnedByYou` (AWS).
+- `terraform state list` prints `No state file was found!`
+- Someone deleted the state file, the CI workspace or the storage container, and the
+  backend has no older version.
 
-## Why not aztfexport / terraformer / import blocks?
+**Do not run `apply`.** Your resources are fine; only Terraform's record of them is
+missing. You have three ways back:
 
-Those tools **generate new code** from your cloud. Great for adopting unmanaged
-resources - wrong tool when you already have working code and only lost the state:
-generated code doesn't match your module structure, so you'd be rewriting your repo
-in the middle of an incident.
+1. **Restore a previous version** of the state from your backend (S3 versioning, Azure
+   blob versioning or soft delete, Terraform Cloud state versions, a local
+   `terraform.tfstate.backup`). If you can, do this. It is faster and safer than anything else.
+2. **Run `terraform import` by hand** for every resource: find each ID, type each address,
+   then explain every difference in the plan. This works; for 100+ resources it takes days.
+3. **Use this tool**, which automates option 2 from your last CI log and tells you when
+   the rebuilt state is safe to apply.
 
-| | generators (aztfexport, terraformer, `-generate-config-out`) | **tfstate-rescue** |
-|---|---|---|
-| Goal | new HCL + state for unmanaged resources | state for **your existing** HCL |
-| Module / `for_each` addresses | invented | taken from your last plan or apply log |
-| Resources without import (`terraform_data`, `null_resource`, `azapi_update_resource`) | skipped | rebuilt in state from the plan |
-| Secrets as import IDs (`random_password`) | - | read from Key Vault / Secrets Manager, never printed |
-| Is it safe to apply? | you read the plan | `verify` against the plan you had **before** the incident |
+## Try it in two minutes, without a cloud account
 
-## The safety model (this is the product)
+The demo builds a small stack with local providers, deletes its state, and rebuilds it.
+It needs `terraform` (or `tofu`) and this tool on your `PATH`.
 
-| Layer | Guarantee |
-|---|---|
-| **Allowlist** | The only Terraform commands that can run: `import`, `plan`, `show`, `version`, `providers schema`, `state list`, `state pull`. `apply`, `destroy`, `state rm/mv`, `taint`, `force-unlock` ... are rejected before a process starts. |
-| **Push gate** | `state push` needs a confirmation object that only exists after a backup was written **and** the operator typed exactly `yes`. There is no `--yes` flag. If the state changed while you were reading the diff, nothing is pushed. |
-| **One exec path** | Terraform is executed in exactly one function, always as an argument list, never via a shell. Enforced by AST tests in CI. |
-| **No guessing** | `inject` refuses a resource whose planned values are not all known, and `fix` refuses attributes that are not in the plan - a wrong write is worse than no write. |
-| **Secrets** | Secret values are never printed; diffs mask secret attributes; errors are redacted. |
-| **Private files** | Snapshots, backups and temporary plan files (which contain secrets) live in `~/.tfstate-rescue` with `0700/0600`; temp plans are deleted after use. |
-| **Verify, don't trust** | A rebuilt state is only "clean" when a fresh plan shows nothing but the changes the **old** plan already wanted. |
+```bash
+uv tool install git+https://github.com/davidlu1001/tfstate-rescue
+git clone https://github.com/davidlu1001/tfstate-rescue && cd tfstate-rescue
+examples/local-demo/run.sh            # TF_BIN=tofu examples/local-demo/run.sh for OpenTofu
+```
 
-Importing still writes your state - that is the point. Run it with pipelines frozen.
+It ends with a real `terraform apply` that reports `0 added, 0 changed, 0 destroyed`.
+CI runs this exact script against the current Terraform and OpenTofu releases on every
+commit. Or just look at what the first step does with a real-looking CI log:
+
+```bash
+tfstate-rescue gen examples/sample-logs/azure-devops-plan.log demo
+```
 
 ## Install
 
 ```bash
 uv tool install git+https://github.com/davidlu1001/tfstate-rescue     # recommended
-# or: pipx install git+https://github.com/davidlu1001/tfstate-rescue
-# one-off: uvx --from git+https://github.com/davidlu1001/tfstate-rescue tfstate-rescue --help
+pipx install git+https://github.com/davidlu1001/tfstate-rescue        # or with pipx
 ```
 
-Needs Python 3.11+ (uv can fetch one for you, no root needed) and `terraform` or `tofu`
-on `PATH`. **Air-gapped CI agent?** On a connected machine run `uv build`, then
-`pip download dist/tfstate_rescue-*.whl -d wheels/` to collect the wheel and its
-dependencies; copy `wheels/` over and `pip install --no-index --find-links wheels/
-tfstate-rescue` into any Python 3.11+ (same OS and Python version as the download).
+Needs Python 3.11+ (uv can fetch one, no root needed) and `terraform` or `tofu` on
+`PATH`. For production, install a fixed version instead of the latest commit: add
+`@<tag-or-commit>` to the URL (see [Releases](https://github.com/davidlu1001/tfstate-rescue/releases)),
+and read the source first - it is a little over 2,000 lines.
 
-## Rescue in 8 steps
+**Air-gapped CI agent?** On a connected machine run `uv build`, then
+`pip download dist/tfstate_rescue-*.whl -d wheels/`; copy `wheels/` over and
+`pip install --no-index --find-links wheels/ tfstate-rescue` (same OS and Python version).
+
+## The rescue, step by step
 
 ```bash
-# 0. Freeze every pipeline that can plan/apply this stack.
-# 1. Check out the SAME commit that was last applied. Init with the SAME backend config.
+# Before: freeze the pipelines, check out the commit that was last applied (with its
+# .terraform.lock.hcl), and init with the same backend settings as the pipeline.
 terraform init
 tfstate-rescue doctor
 
-# 2. Find the last plan or apply log from before the incident (CI run history) and parse it.
+# 1. Read addresses and IDs out of the last plan or apply log from your CI history.
 tfstate-rescue gen last-run.log prod
-#    -> prod.tsv (address -> ID), prod.baseline (changes that were still pending),
-#       prod.manual.tsv (only if some IDs must be supplied by you)
 
-# 3. Import. Dry run first; the real run is idempotent and resumable.
-tfstate-rescue import prod.tsv --var-file prod.tfvars --dry-run
+# 2. True dry run: the provider checks every ID, the plan shows what each import would
+#    look like, nothing is written.
+tfstate-rescue preview prod.tsv --var-file prod.tfvars
+
+# 3. Import. Idempotent and resumable.
 tfstate-rescue import prod.tsv --var-file prod.tfvars
 
-# 4. Resources whose import ID is a secret
+# 4. Resources whose import ID is a secret (never printed, never in shell history).
 tfstate-rescue secret module.db.random_password.admin az-kv:kv-app-prod/db-admin-password
 
-# 5. See what is left. Expect STOP/REVIEW lines here - they are the to-do list.
+# 5. The to-do list. STOP and REVIEW lines are expected at this point.
 tfstate-rescue verify prod.baseline --var-file prod.tfvars
 
-# 6. Attributes import cannot read back: look, then copy the planned value into state
+# 6. Settings import cannot read back: look, then copy the planned value into state.
 tfstate-rescue diff 'module.db.random_password.admin' --var-file prod.tfvars
 tfstate-rescue fix  'module.db.random_password.admin' override_special --var-file prod.tfvars
 
 # 7. Resources that cannot be imported. Run until it says "nothing left to inject".
 tfstate-rescue inject prod.tsv --var-file prod.tfvars
 
-# 8. Prove it: exit 0 PASS / 3 REVIEW / 1 STOP
+# 8. Proof: exit 0 PASS, 3 REVIEW, 1 STOP.
 tfstate-rescue verify prod.baseline --var-file prod.tfvars
-#    Then back up the state, run the normal pipeline plan, unfreeze - and move to a
-#    remote backend.
+
+# After: back up the state, compare with the pipeline's own plan, unfreeze.
+tfstate-rescue report > rescue-report.md        # the record for your change ticket
 ```
 
-`--var-file` / `--var` can go before or after the command name.
+Every command ends by printing the next one to run. What the last step looks like:
+
+```console
+$ tfstate-rescue verify prod.baseline --var-file prod.tfvars
+verify: 2 planned change(s), 5 addresses in state
+┏━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
+┃ result ┃ action ┃ address                                ┃ why                  ┃
+┡━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
+│ OK     │ create │ module.caf.azurecaf_name.st            │ state-only           │
+│ OK     │ update │ module.st.azurerm_storage_account.this │ same as the old plan │
+└────────┴────────┴────────────────────────────────────────┴──────────────────────┘
+PASS only state-only creates and the old plan's updates. Read prod.verify.log once, then back up the state.
+```
+
+**More detail:**
+[Walkthrough with the output of every step](docs/walkthrough.md) ·
+[Troubleshooting](docs/troubleshooting.md) ·
+[Runnable demo](examples/local-demo/) ·
+[Sample logs](examples/sample-logs/)
 
 ### Where the log comes from
 
@@ -113,65 +137,102 @@ Any `plan` or `apply` output for the stack: Azure DevOps, GitHub Actions, GitLab
 Atlantis, Terraform Cloud run logs, or your terminal scroll-back.
 
 - Each managed resource prints `<address>: Refreshing state... [id=<id>]`.
-- An apply log also gives the IDs of what that run created (`Creation complete ...
-  [id=<id>]`) and drops what it destroyed.
-- The plan section becomes the baseline. Changes the same log then applied are no
-  longer pending, so they are left out.
+- An apply log also gives the IDs of what that run created and drops what it destroyed.
+- The plan section becomes the baseline: the changes that were already pending.
 
 ANSI colours, CRLF, a BOM and CI timestamps are handled. No log at all? Write `prod.tsv`
-yourself (`address<TAB>id`, one per line) and an empty `prod.baseline` - everything else
-still works.
+yourself (`address<TAB>id`, one per line) and an empty `prod.baseline`.
+
+## Safety
+
+### What the tool guarantees
+
+| Layer | Guarantee |
+|---|---|
+| **Allowlist** | The only Terraform commands that can run: `import`, `plan`, `show`, `version`, `providers schema`, `state list`, `state pull`. `apply`, `destroy`, `state rm/mv`, `taint`, `force-unlock` are rejected before a process starts. |
+| **Push gate** | `state push` (used by `fix`, `inject`, `restore`) needs a backup on disk **and** the operator typing exactly `yes`. There is no `--yes` flag. If the state changed while the diff was on screen, nothing is pushed. |
+| **One exec path** | Terraform is executed in one function, as an argument list, never through a shell. Enforced by tests that read the source tree. |
+| **No guessing** | `inject` refuses a resource whose planned values are not all known. `fix` refuses attributes that are not in the plan. |
+| **Secrets** | Secret values are never printed or logged; diffs mask them; errors are redacted. |
+| **Private files** | Snapshots, backups, the journal and temporary plan files live in `~/.tfstate-rescue` with `0700/0600`. Temporary plans are deleted after use. |
+| **Dry run** | `preview` shows the outcome of every import before the state is touched. |
+| **Undo** | Every state write is preceded by a backup; `restore` puts one back. |
+
+### What you should do anyway
+
+Do not rely on the tool alone. These hold even if it has a bug:
+
+1. **Use read-only credentials.** `import` and `plan` only read from your cloud. Give the
+   rescue an identity that cannot write (Azure: Reader plus whatever your resources need
+   to be read, such as Key Vault secret read and storage key access; AWS: a read-only
+   role). Do not use the pipeline's deploy identity. With read-only credentials nothing
+   can change in your cloud, whatever any tool does.
+2. **Freeze the pipelines** for this stack until `verify` passes.
+3. **Copy whatever state you still have** before you start, even a broken one.
+4. **Rehearse on a non-production environment first** if you have one with the same code.
+5. **Install a fixed version** and read the diff of every `fix` and `inject` with a second
+   person. Those two commands edit the state directly; they are the ones to be careful with.
+6. **Let the first apply after the rescue go through your normal approval**, and compare
+   the pipeline's plan with the `verify` result.
+
+### If something goes wrong
+
+Your cloud resources are not touched at any point, so the worst outcome is a wrong
+state - and the state was already lost. `tfstate-rescue restore` lists the saved states
+and pushes one back through the same gate. If in doubt, remove the state in the backend
+and start again from `import`. The dangerous moment is not the rescue but an `apply` on a
+state nobody verified; that is what `verify` and the frozen pipeline are for.
 
 ## Commands
 
 | Command | Writes | What it does |
 |---|---|---|
-| `gen <log> <prefix>` | files in the current dir | log -> `<prefix>.tsv`, `.baseline`, `.manual.tsv` |
-| `import <tsv> [--dry-run]` | state, via `terraform import` | imports each line; skips what needs other handling; private snapshot after each import; failures -> `<tsv>.failed.tsv`, exit 2 |
-| `secret <address> <source>` | state, via `terraform import` | import ID read from `az-kv:`, `aws-sm:` (`#json-key`), `aws-ssm:`, `gcp-sm:`, `env:`, `prompt` |
-| `inject <tsv>` | state, gated push | rebuilds non-importable resources from a targeted plan + their original IDs; resumable, exit 3 while some still wait for a dependency |
+| `doctor` | nothing | Terraform version, backend, state size, credential variables |
+| `gen <log> <prefix>` | three text files | log -> `<prefix>.tsv` (address -> ID), `.baseline`, `.manual.tsv` |
+| `preview <tsv>` | nothing | true dry run with temporary import blocks (Terraform 1.5+ / OpenTofu 1.6+) |
+| `import <tsv> [--dry-run]` | state, via `terraform import` | imports each line; snapshot after each; failures -> `<tsv>.failed.tsv`, exit 2 |
+| `secret <address> <source>` | state, via `terraform import` | import ID read from `az-kv:`, `aws-sm:`, `aws-ssm:`, `gcp-sm:`, `env:`, `prompt` |
 | `verify <baseline>` | `<prefix>.verify.log` | read-only plan + rules; exit `0` clean, `3` review, `1` stop |
-| `diff <address>` | nothing | changed attributes for one resource; secret values withheld |
+| `diff <address>` | nothing | changed attributes of one resource as JSON; secret values withheld |
 | `fix <address> <key>...` | state, gated push | copies planned values of provider-only attributes into state |
-| `doctor` / `profiles` | nothing | tool chain, backend, credential variables / built-in rules |
+| `inject <tsv>` | state, gated push | rebuilds non-importable resources from the plan and their original IDs; resumable |
+| `restore [file]` | state, gated push | lists saved states, or pushes one back |
+| `report` | nothing | Markdown record of who wrote what and when |
+| `profiles` | nothing | built-in rules per resource type |
 
-Global options: `-C/--chdir`, `--tf-bin tofu`, `--profile`, `--profile-file`,
-`--critical`, `--state-only`, `--skip` (globs), `--dir`.
+`--var-file` / `--var` go before or after the command name. Global options: `-C/--chdir`,
+`--tf-bin tofu`, `--profile`, `--profile-file`, `--critical`, `--state-only`, `--skip`,
+`--dir`.
 
-### verify rules
+### How verify decides
 
 | Planned action | Result |
 |---|---|
-| any `delete` / replace | **STOP** |
-| any action on a critical type (databases, key vaults, KMS, clusters, `random_password` ...) | **STOP** - or REVIEW if it's an update the old plan also had |
-| `create` of a state-only type (`azurecaf_name`, `time_sleep` ...) | ok |
-| `create` of an injectable type | REVIEW - run `inject` |
-| `create` the old plan also wanted (the resource never existed) | REVIEW - confirm it really doesn't exist |
-| any other `create` | **STOP** - import missing or failed |
-| `update` that the old plan also had | ok |
+| destroy, or replace | **STOP** |
+| any action on a critical type (databases, key vaults, KMS keys, clusters, `random_password` ...) | **STOP** - REVIEW if it is an update the old plan also had |
+| `create` of a type that lives only in state (`azurecaf_name`, `time_sleep` ...) | OK |
+| `create` of a type that cannot be imported | REVIEW - run `inject` |
+| `create` the old plan also wanted (the resource never existed) | REVIEW - confirm it does not exist |
+| any other `create` | **STOP** - not imported yet |
+| `update` the old plan also had | OK |
 | `update` the old plan did not have | REVIEW - run `diff` |
 
-### Attributes import cannot read back (use `fix`)
-
-Provider-side settings that don't exist in the cloud API, e.g. `random_password` /
-`random_string` parameters, `create_mode` and `administrator_password` on databases,
-`schema_validation_enabled` on azapi, `temporary_name_for_rotation` and `storage_profile`
-on AKS. They usually show up in `verify` as a replacement. `diff` lists them; `fix` copies
-the value your code plans into state, after a backup, a masked diff and your `yes`.
-`fix` only takes attributes that are in the plan with a known value.
+The verdict comes from a normal `terraform plan`; the tool only sorts it. You can run
+`terraform plan` yourself at any time and compare.
 
 ## Profiles
 
-Rules per resource type live in small TOML files and are auto-detected from
+Rules per resource type live in small TOML files and are picked from
 `.terraform.lock.hcl` and the resource types in your log.
 
 | Profile | Status |
 |---|---|
-| `common` | built-ins and utility providers (terraform, null, random, time, tls, local, helm, kubernetes). Exercised by the CI rescue against real binaries. |
-| `azure` | azurerm 4.x + azapi 2.x + Azure Verified Modules. Rules come from the incident above. |
-| `aws` | **early**: lists the types whose import ID differs from the state ID, with formats taken from the provider docs. Not yet used in a real rescue - reports welcome. |
+| `common` | terraform, null, random, time, tls, local, helm, kubernetes. Exercised in CI against real binaries. |
+| `azure` | azurerm 4.x, azapi 2.x, Azure Verified Modules. Rules come from a production rescue. |
+| `aws` | **early**: knows the types whose import ID differs from the state ID (formats from the provider docs). Not yet used in a real rescue. |
 
-Add your own with `--profile-file my.toml`:
+Other providers work without a profile: every resource is imported with the ID from the
+log, and `--critical 'google_sql_*'` or a `--profile-file` adds your own rules:
 
 ```toml
 name = "acme"
@@ -181,26 +242,94 @@ state_only = ["acme_naming"]
 google_project_iam_member = "<project> <role> <member>"
 ```
 
-## Limitations
+## FAQ
 
-- **Outputs are not rebuilt.** The next `apply` writes them back without touching any
-  resource; until then, stacks that read them through `terraform_remote_state` see nothing.
-- **Sensitivity marks.** Right after an import Terraform may plan an in-place update that
-  changes no value, only which attributes are marked sensitive. `diff` reports these as
-  `sensitivity_only`; the next apply settles them without a cloud change.
-- **Secret import IDs are process arguments.** `terraform import ADDRESS ID` is the only
-  CLI form, so for the moment of the import the value is visible in the process list to
-  other users of the same machine.
+### How do I recover a deleted Terraform state file?
+
+Restore a previous version from your backend if one exists. If not, the state has to be
+rebuilt with `terraform import`, one resource at a time. `tfstate-rescue` reads the
+addresses and IDs from your last plan or apply log, runs the imports, handles the
+resources that cannot be imported, and verifies that a plan on the rebuilt state shows
+only what it showed before the loss.
+
+### Can `terraform refresh` or `terraform plan -refresh-only` rebuild a lost state?
+
+No. Refresh updates resources that are already recorded in the state. With an empty
+state there is nothing to refresh, and Terraform plans to create everything again.
+
+### Will importing change or recreate my resources?
+
+No. `terraform import` reads the resource from the provider and writes it to the state.
+The risk comes later, if someone applies a plan on an incomplete state. That is why this
+tool cannot run `apply` and why `verify` exists.
+
+### How is this different from aztfexport, terraformer or `-generate-config-out`?
+
+Those tools generate **new** Terraform code (and state) for resources that have none.
+After a state loss you already have the code. Generated code does not match your modules
+and `for_each` keys, so you would be rewriting the repository during an incident.
+`tfstate-rescue` generates no code: it fills the state for the code you have.
+
+### Why not just write `import` blocks (Terraform 1.5+)?
+
+You can. You still need every address and ID, import blocks take effect during `apply`
+together with everything else in the plan, and they do not help with resources that
+cannot be imported or with settings import cannot read back. `tfstate-rescue` uses
+import blocks for `preview` only, and never applies.
+
+### Does it work with OpenTofu?
+
+Yes: `--tf-bin tofu`. CI runs the complete rescue against both Terraform and OpenTofu.
+
+### Does it work with remote backends (S3, azurerm, GCS, Terraform Cloud)?
+
+It only talks to the Terraform CLI, which reads and writes whatever backend your code
+configures. CI covers the local backend; the others have not been exercised yet, so
+rehearse first. A state lost from a remote backend with versioning is usually better
+restored than rebuilt.
+
+### What if I have no plan log?
+
+Write the `address<TAB>id` file by hand (`terraform plan` on the empty state lists every
+address; the IDs come from your cloud console or CLI) and an empty baseline. Everything
+after `gen` works the same.
+
+### Is it safe to run against production?
+
+The tool cannot change cloud resources, and with read-only credentials neither can
+anything else in the session. What it can do is write a wrong state, which is
+recoverable (`restore`) and which `verify` is there to catch. Be most careful with `fix`
+and `inject`. See [Safety](#safety) and the status below before you decide.
+
+### How do I prevent losing the state again?
+
+Use a remote backend with versioning and soft delete, enable state locking, and keep CI
+logs longer than your incident response window. `tfstate-rescue doctor` warns about
+local backends.
+
+## Status and limitations
+
+- **Origin.** Four local state files (two environments, a general stack and an AKS stack,
+  about 150 resources) were wiped from a CI agent and rebuilt with zero changes to cloud
+  resources. That was done with shell scripts; this tool is their rewrite and carries the
+  method and the Azure rules over. Write-up: [davidlu1001.me](https://davidlu1001.me)
+- **What is proven.** On every commit CI loses and rebuilds a real state with real
+  Terraform and OpenTofu binaries and local providers, then applies: no changes.
+- **What is not.** This code has not yet been through a cloud incident of its own. Cloud
+  providers are covered by rules, not by CI. Treat 0.x as young.
+- Root outputs that depend on non-imported resources come back with the next apply;
+  `verify` tells you how many are missing. Until then `terraform_remote_state` readers
+  do not see them.
+- Right after an import, Terraform can plan an update that changes no value, only which
+  attributes are marked sensitive. `diff` reports it as `sensitivity_only`.
+- A secret import ID is passed to `terraform import` as a process argument: for that
+  moment it is visible in the process list to other users of the same machine.
 - `plan` evaluates data sources; an `external` data source runs a local program.
 - `inject` writes the default provider configuration; aliased providers need a manual edit.
-- `verify` matches addresses and actions; read the plan log once for attribute details.
-- Linux and macOS. CI covers the current Terraform and OpenTofu releases with local
-  providers; cloud providers are covered by rules, not by CI.
-
-## Prevent the next one
-
-Remote backend with versioning and soft delete, state locking, and plan logs kept
-longer than your incident response window. `tfstate-rescue doctor` warns on local backends.
+- `verify` compares addresses and actions with the old plan, not attribute values. Read
+  the plan log once.
+- Imports run one after another. Large stacks take a while; the run is resumable.
+- Linux and macOS.
 
 ## Contributing
 
@@ -209,8 +338,8 @@ uv sync && uv run pytest && uv run ruff check . && uv run ruff format --check .
 TFR_REAL_TF=terraform uv run pytest tests/test_integration.py   # full rescue, real binary
 ```
 
-New profiles and real-world reports (sanitised logs, import ID formats) are the most
-valuable contributions. See [SECURITY.md](SECURITY.md) - never attach real state files.
+New profiles and reports from real rescues (sanitised logs, import ID formats) are the
+most useful contributions. See [SECURITY.md](SECURITY.md); never attach real state files.
 
 ## License
 

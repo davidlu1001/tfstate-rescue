@@ -1,13 +1,13 @@
 [project]
 name = "tfstate-rescue"
-version = "0.2.0"
-description = "Rebuild a lost or corrupted Terraform state by importing what already exists - read-only towards your cloud."
+version = "0.3.0"
+description = "Recover a lost, deleted or corrupted Terraform / OpenTofu state file by importing what already exists. Read-only towards your cloud."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "David Lu" }]
-keywords = ["terraform", "opentofu", "tfstate", "state", "import", "disaster-recovery", "azure", "aws", "sre"]
+keywords = ["terraform", "opentofu", "tfstate", "terraform-state", "state-recovery", "terraform-import", "disaster-recovery", "azure", "aws", "sre", "devops"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: Console",

@@ -18,3 +18,12 @@ access keys). When you use this tool or report a problem:
   rebuilt state is safely in your backend.
 - Rotate any credential that was exported in your shell for the rescue if it was
   shared more widely than usual.
+
+## Running it safely
+
+- Give the rescue credentials that can read but not write. `import` and `plan` do not
+  need more, and then nothing in the session can change your cloud.
+- Install a fixed version (`...@<tag-or-commit>`), not the latest commit.
+- The journal behind `tfstate-rescue report` records addresses, import IDs and attribute
+  names. It never records secret values, but it is still your infrastructure inventory:
+  it lives in the same private directory and should be deleted with it.

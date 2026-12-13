@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.0 - 2026-12-13
+
+Written from the point of view of someone who finds this tool during an incident.
+
+### Added
+- `preview`: a true dry run. Temporary import blocks plus a plan: the provider checks
+  every ID and you see the plan after import, before the state is touched.
+- `restore`: lists the private backups and snapshots, or pushes one back through the
+  same gate as `fix` and `inject`. Every push now prints its undo command.
+- `report`: a Markdown record of the rescue (who, when, every address written, last
+  verify result) from a private journal. Secret values are never recorded.
+- Every command ends with the next one to run. `diff` prints the matching `fix` command.
+- `verify` reasons say what to do: a replacement right after import points to `diff` and `fix`.
+- `examples/local-demo`: lose and rebuild a state on your own machine with no cloud
+  account. CI runs it against real Terraform and OpenTofu.
+- `docs/walkthrough.md` with the output of every step, and `docs/troubleshooting.md`.
+- Release workflow: wheel and checksums on a GitHub release for every `v*` tag.
+
+### Changed
+- The review diff of `fix` / `inject` shows injected values (it used to mask every
+  attribute named `value`) and hides what the state marks as sensitive.
+- `preview` and `gen` output files are owner-only (`0600`).
+- README rewritten around the questions people ask during a state loss; states that
+  restoring a backend version comes first, and what to do besides trusting the tool
+  (read-only credentials, fixed version, rehearsal).
+
 ## 0.2.0 - 2026-12-13
 
 Review pass, and the first version tested against real binaries.
