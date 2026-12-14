@@ -215,3 +215,15 @@ def test_a_local_state_file_in_the_stack_directory_is_never_rehearsed(lab, runne
 
     Path("terraform.tfstate").write_text('{"version": 4, "resources": []}')  # empty: harmless
     assert run(runner, "rehearse").exit_code == 0
+
+
+def test_an_empty_state_document_counts_as_no_state(lab, runner):
+    """Some backends answer `state pull` with a blank-lineage document instead of nothing."""
+    blank = {"version": 4, "serial": 0, "lineage": "", "outputs": {}, "resources": []}
+    lab.state_json.write_text(json.dumps(blank))
+    r = run(runner, "rehearse")
+    assert r.exit_code == 0, r.output
+    assert "starting empty" in r.output
+    reh = locate(lab)
+    assert not reh.state_path.exists()  # nothing seeded: the first import creates the state
+    assert reh.marker()["real_lineage"] is None

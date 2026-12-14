@@ -171,8 +171,19 @@ class Terraform:
         )
 
     def state_pull(self) -> dict[str, Any]:
+        """The current state, or {} when there is none.
+
+        With no state, Terraform prints either nothing or an empty document with a blank
+        lineage, depending on the backend. Both mean "no state" and both become {}: a
+        blank-lineage document written back would stay blank for good.
+        """
         out = self.run(["state", "pull"]).stdout
-        return json_object(out, "state") if out.strip() else {}
+        if not out.strip():
+            return {}
+        state = json_object(out, "state")
+        if not state.get("lineage") and not state.get("resources"):
+            return {}
+        return state
 
     # --- gated: init, for a rehearsal's scratch data directory only ----------------------
     def init_scratch(self) -> str:
