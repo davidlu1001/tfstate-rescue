@@ -68,7 +68,7 @@ def mask(obj: Any) -> Any:
 
 def mask_state(state: Json) -> Json:
     """`mask`, plus every attribute the state itself marks as sensitive."""
-    out = mask(state)
+    out: Json = mask(state)
     for res_in, res_out in zip(state.get("resources", []), out.get("resources", []), strict=True):
         pairs = zip(res_in.get("instances", []), res_out.get("instances", []), strict=True)
         for inst_in, inst_out in pairs:
@@ -284,9 +284,10 @@ def unknown_blockers(rc: Json) -> list[str]:
 
 
 def _resource_schema(schema: Json, provider: str, rtype: str) -> Json | None:
-    return (
-        schema.get("provider_schemas", {}).get(provider, {}).get("resource_schemas", {}).get(rtype)
+    resources: dict[str, Json] = (
+        schema.get("provider_schemas", {}).get(provider, {}).get("resource_schemas", {})
     )
+    return resources.get(rtype)
 
 
 def sensitive_paths(sens: Any, typ: Any = "dynamic") -> list[list[Json]]:

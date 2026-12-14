@@ -81,6 +81,14 @@ def confirm_push(typed: str, backup: Path) -> Confirmation | None:
     return Confirmation(backup, _MINT)
 
 
+def json_object(text: str, what: str) -> dict[str, Any]:
+    """Parse terraform's JSON output; anything but an object is an error, not a guess."""
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError(f"unexpected {what} from terraform: not a JSON object")
+    return data
+
+
 def check_allowed(args: Sequence[str]) -> None:
     if not args:
         raise BlockedCommandError("empty terraform command")
@@ -141,11 +149,13 @@ class Terraform:
         return self.run(args).stdout
 
     def show_json(self, plan_file: Path) -> dict[str, Any]:
-        return json.loads(self.run(["show", "-json", str(plan_file)]).stdout)
+        return json_object(self.run(["show", "-json", str(plan_file)]).stdout, "plan")
 
     def providers_schema(self) -> dict[str, Any]:
         result = self.run(["providers", "schema", "-json"], check=False)
-        return json.loads(result.stdout) if result.returncode == 0 and result.stdout else {}
+        if result.returncode != 0 or not result.stdout.strip():
+            return {}
+        return json_object(result.stdout, "provider schema")
 
     def state_list(self) -> list[str]:
         result = self.run(["state", "list"], check=False)
@@ -155,7 +165,7 @@ class Terraform:
 
     def state_pull(self) -> dict[str, Any]:
         out = self.run(["state", "pull"]).stdout
-        return json.loads(out) if out.strip() else {}
+        return json_object(out, "state") if out.strip() else {}
 
     # --- the single gated write ------------------------------------------------------
     def state_push(self, path: Path, confirmation: Confirmation) -> None:

@@ -334,7 +334,7 @@ local backends.
 ## Contributing
 
 ```bash
-uv sync && uv run pytest && uv run ruff check . && uv run ruff format --check .
+uv sync && uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run mypy
 TFR_REAL_TF=terraform uv run pytest tests/test_integration.py   # full rescue, real binary
 ```
 
