@@ -417,19 +417,33 @@ def test_rehearsal_keeps_the_real_backend_untouched_until_promote(
         assert not (lab.stack / OVERRIDE_FILE).exists()
         return
 
-    # A second rehearsal starts from the existing state (the "damaged, not lost" case):
-    # undo the last inject on the copy and promote that.
+    # A second rehearsal on a state that is damaged, not lost: two resources fall out of
+    # the real state (removed here with plain terraform), the copy is seeded with what is
+    # left, repaired, verified, and published with one push.
+    lab.tf("state", "rm", "null_resource.boot", "terraform_data.keeper")
+    damaged = lab.backend.state()
+    assert damaged is not None
+    assert len(ids_of(damaged)) == 9
+    writes = lab.backend.writes()
     res = lab.rescue("rehearse")
     assert "seeded with the current state" in res.output
-    backups = sorted((lab.private / "backups").glob("state-before-inject-*.json"))
-    lab.rescue("restore", str(backups[-1]), input="yes\n")
-    assert ids_of(lab.backend.state() or {}) == ids_of(rebuilt)  # the real state is still whole
+    lab.rescue("verify", "p.baseline", expect=(3,))  # the copy has the same two holes
+    lab.rescue("inject", "p.tsv", input="yes\n")
+    res = lab.rescue("verify", "p.baseline")
+    assert "verify: 0 planned change(s), 11 addresses in state" in res.output
+    assert lab.backend.state() == damaged  # the real state has not moved
+    assert lab.backend.writes() == writes
     lab.rescue("promote", input="yes\n")
     after = lab.backend.state()
     assert after is not None
-    assert len(ids_of(after)) == 9
-    assert after["lineage"] == rebuilt["lineage"]
-    assert after["serial"] > rebuilt["serial"]
+    assert ids_of(after) == ids_of(rebuilt)
+    assert after["lineage"] == damaged["lineage"]  # the same state, moved forward
+    assert after["serial"] > damaged["serial"]
+    assert lab.backend.writes() == writes + 1
+    assert "0 added, 0 changed, 0 destroyed" in strip_ansi(
+        lab.tf("apply", "-auto-approve", "-input=false")
+    )
+    after = lab.backend.state()
 
     # And a third one is dropped without a trace.
     lab.rescue("rehearse")
