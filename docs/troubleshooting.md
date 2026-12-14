@@ -57,3 +57,16 @@ not here, `tfstate-rescue diff '<address>'` and the plan log that `verify` write
 | A `fix` or `inject` was a mistake | - | `tfstate-rescue restore` lists the backups; `restore <file>` pushes one back through the same gate. |
 | `restore`: `belongs to a different state` | The private directory is shared by all your stacks and the file is from another one | Pick a file marked `yes` in the `this state?` column. |
 | Everything is a mess | - | The state was lost anyway: remove it in the backend and start again from `import`. Your cloud resources have not been touched at any point. |
+
+## Rehearsal
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| Plain `terraform` commands fail with a backend initialisation error | A rehearsal is active: its override file points Terraform at the copy | Intended. Use `tfstate-rescue` commands, or end the rehearsal with `promote` or `rehearse --abort`. |
+| `a rehearsal is recorded for this directory but ... is gone` | The override file was deleted by hand | `tfstate-rescue rehearse --abort`, then start again. |
+| `... exists but no rehearsal is recorded here` | The override file was committed or copied from elsewhere, or the private directory was deleted | Delete `tfstate_rescue_rehearsal_override.tf`. |
+| `rehearse`: `this stack keeps its state in a local file in the stack directory` | `terraform init` for the copy would offer to migrate that file | Work without a rehearsal: copy `terraform.tfstate` somewhere safe first; `restore` is the undo. |
+| `rehearse`: `workspace ... is selected` | Only the default workspace can be rehearsed | Rescue that workspace directly. |
+| `promote`: `the real state changed since the rehearsal started` | Something wrote the real backend during the rehearsal | Find out what (a pipeline that was not frozen?). Then `rehearse --abort` and rehearse again on the current state. |
+| After `promote`, `restore` refuses a backup from the rehearsal with `belongs to a different state` | The copy was promoted into an empty remote backend, and Terraform gave the real state a new lineage | Expected. Undo inside a rehearsal before promoting; afterwards, repair forward. |
+| `the rehearsal copy is not bound to its scratch state` | The safety check found the copy pointing somewhere else | `tfstate-rescue rehearse --abort`. Nothing was written. Please report it. |

@@ -67,7 +67,8 @@ pipx install git+https://github.com/davidlu1001/tfstate-rescue        # or with 
 Needs Python 3.11+ (uv can fetch one, no root needed) and `terraform` or `tofu` on
 `PATH`. For production, install a fixed version instead of the latest commit: add
 `@<tag-or-commit>` to the URL (see [Releases](https://github.com/davidlu1001/tfstate-rescue/releases)),
-and read the source first - it is a little over 2,000 lines.
+and read the source first - it is about 3,000 lines, and the part that can write
+(`terraform.py`, `gate.py`, `rehearsal.py`) is about 500.
 
 **Air-gapped CI agent?** On a connected machine run `uv build`, then
 `pip download dist/tfstate_rescue-*.whl -d wheels/`; copy `wheels/` over and
@@ -111,7 +112,29 @@ tfstate-rescue verify prod.baseline --var-file prod.tfvars
 tfstate-rescue report > rescue-report.md        # the record for your change ticket
 ```
 
-Every command ends by printing the next one to run. What the last step looks like:
+Every command ends by printing the next one to run.
+
+### Rehearse on a copy first
+
+By default `import` writes to your real backend, one resource at a time. If the state is
+damaged rather than gone, or you simply want one reviewed write instead of many, put the
+whole rescue on a copy:
+
+```bash
+tfstate-rescue rehearse             # from here on, every command works on a copy
+# ... steps 2 to 8 exactly as above ...
+tfstate-rescue promote              # one diff, one typed "yes", one write to the real backend
+tfstate-rescue rehearse --abort     # or: drop the copy, nothing was ever written
+```
+
+The copy is a scratch local state in the private directory, seeded from the real one.
+Your `.terraform` and the real backend are not touched until `promote`, and `promote` is
+refused if the real state changed in the meantime. While a rehearsal is active, plain
+`terraform` commands in that directory refuse to run, so nothing can write the real state
+by accident. Limits: default workspace only, and not offered when the state is a
+`terraform.tfstate` file inside the stack directory.
+
+What the last step looks like:
 
 ```console
 $ tfstate-rescue verify prod.baseline --var-file prod.tfvars
@@ -149,13 +172,14 @@ yourself (`address<TAB>id`, one per line) and an empty `prod.baseline`.
 
 | Layer | Guarantee |
 |---|---|
-| **Allowlist** | The only Terraform commands that can run: `import`, `plan`, `show`, `version`, `providers schema`, `state list`, `state pull`. `apply`, `destroy`, `state rm/mv`, `taint`, `force-unlock` are rejected before a process starts. |
-| **Push gate** | `state push` (used by `fix`, `inject`, `restore`) needs a backup on disk **and** the operator typing exactly `yes`. There is no `--yes` flag. If the state changed while the diff was on screen, nothing is pushed. |
+| **Allowlist** | The only Terraform commands that can run: `import`, `plan`, `show`, `version`, `providers schema`, `state list`, `state pull`. `apply`, `destroy`, `state rm/mv`, `taint`, `force-unlock` are rejected before a process starts. `init` runs only for a rehearsal's scratch directory, never for yours. |
+| **Push gate** | `state push` (used by `fix`, `inject`, `restore`, `promote`) needs a backup on disk **and** the operator typing exactly `yes`. There is no `--yes` flag. If the state changed while the diff was on screen, nothing is pushed. |
 | **One exec path** | Terraform is executed in one function, as an argument list, never through a shell. Enforced by tests that read the source tree. |
 | **No guessing** | `inject` refuses a resource whose planned values are not all known. `fix` refuses attributes that are not in the plan. |
 | **Secrets** | Secret values are never printed or logged; diffs mask them; errors are redacted. |
 | **Private files** | Snapshots, backups, the journal and temporary plan files live in `~/.tfstate-rescue` with `0700/0600`. Temporary plans are deleted after use. |
 | **Dry run** | `preview` shows the outcome of every import before the state is touched. |
+| **Rehearsal** | `rehearse` moves the whole rescue to a copy. The copy is checked to be bound to a scratch local state before every command, and the real backend gets a single gated write at `promote`. |
 | **Undo** | Every state write is preceded by a backup; `restore` puts one back. |
 
 ### What you should do anyway
@@ -197,6 +221,8 @@ state nobody verified; that is what `verify` and the frozen pipeline are for.
 | `fix <address> <key>...` | state, gated push | copies planned values of provider-only attributes into state |
 | `inject <tsv>` | state, gated push | rebuilds non-importable resources from the plan and their original IDs; resumable |
 | `restore [file]` | state, gated push | lists saved states, or pushes one back |
+| `rehearse [--abort]` | a private copy | switches every command to a copy of the state, or drops the copy |
+| `promote` | state, gated push | publishes the rehearsed copy to the real backend |
 | `report` | nothing | Markdown record of who wrote what and when |
 | `profiles` | nothing | built-in rules per resource type |
 
@@ -284,9 +310,11 @@ Yes: `--tf-bin tofu`. CI runs the complete rescue against both Terraform and Ope
 ### Does it work with remote backends (S3, azurerm, GCS, Terraform Cloud)?
 
 It only talks to the Terraform CLI, which reads and writes whatever backend your code
-configures. CI covers the local backend; the others have not been exercised yet, so
-rehearse first. A state lost from a remote backend with versioning is usually better
-restored than rebuilt.
+configures. CI runs the complete rescue on the local backend and on a remote one (the
+`http` backend, with state locking). S3, azurerm, GCS and Terraform Cloud go through the
+same CLI calls but have not been exercised yet: use `rehearse` there, so that the real
+backend sees one write at the end. A state lost from a backend with versioning is usually
+better restored than rebuilt.
 
 ### What if I have no plan log?
 
@@ -314,7 +342,8 @@ local backends.
   resources. That was done with shell scripts; this tool is their rewrite and carries the
   method and the Azure rules over. Write-up: [davidlu1001.me](https://davidlu1001.me)
 - **What is proven.** On every commit CI loses and rebuilds a real state with real
-  Terraform and OpenTofu binaries and local providers, then applies: no changes.
+  Terraform and OpenTofu binaries and local providers, on a local and on a remote (http)
+  backend, directly and through a rehearsal, then applies: no changes.
 - **What is not.** This code has not yet been through a cloud incident of its own. Cloud
   providers are covered by rules, not by CI. Treat 0.x as young.
 - Root outputs that depend on non-imported resources come back with the next apply;
@@ -329,6 +358,10 @@ local backends.
 - `verify` compares addresses and actions with the old plan, not attribute values. Read
   the plan log once.
 - Imports run one after another. Large stacks take a while; the run is resumable.
+- Rehearsal: default workspace only; not for a `terraform.tfstate` kept in the stack
+  directory. When a copy is promoted into an empty remote backend, Terraform gives the real
+  state a new lineage, so backups taken during that rehearsal can no longer be restored
+  afterwards: undo inside the rehearsal, before you promote.
 - Linux and macOS.
 
 ## Contributing

@@ -35,6 +35,27 @@ $ tfstate-rescue doctor
 `doctor` shows the Terraform version, the backend type, how many addresses are in state
 (0 after a loss) and which credential variables are set. It warns if the backend is local.
 
+## Optional: rehearse on a copy
+
+Everything below can be done on a copy of the state instead of the real one:
+
+```console
+$ tfstate-rescue rehearse
+```
+
+From then on every command prints a `REHEARSAL` line and works on a scratch local state
+in the private directory, seeded with whatever the real backend holds. The real backend
+is written once, at the end, by `tfstate-rescue promote`, which shows the complete
+difference and asks for `yes`. `tfstate-rescue rehearse --abort` drops the copy.
+
+Use it when the state is damaged rather than gone (the copy starts from the damaged
+state and you repair it there), when the backend is one you have not used this tool with
+before, or when your change process prefers a single reviewed write. The steps are the
+same either way.
+
+A rehearsal adds `tfstate_rescue_rehearsal_override.tf` to the stack directory. Do not
+commit it. While it is there, plain `terraform` commands in that directory refuse to run.
+
 ## 1. gen - read addresses and IDs from the old log
 
 ```console

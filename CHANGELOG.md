@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `rehearse` / `promote`: do the whole rescue on a copy of the state (a scratch local
+  backend in a separate data directory) and publish it with one gated push. The real
+  backend is not written before `promote`, and `promote` is refused if the real state
+  moved. `rehearse --abort` drops the copy.
+- CI runs the full rescue on a remote backend too (`http`, with locking), directly and
+  through a rehearsal, including the repair of a damaged state.
+- Strict type checking (mypy) in CI.
+
+### Fixed
+- With no state, some backends answer `state pull` with a blank-lineage document instead
+  of nothing. It was treated as a state; it now means "no state" everywhere.
+
+### Changed
+- The 1,100-line `cli.py` is split into a `commands` package, a shared `context` and
+  `gate.py`, the single route to `state push`.
+- Terraform's JSON output is validated to be an object before it is used.
+- `init` joins the allowlist as a gated command: only for a rehearsal's scratch
+  directory, never for the stack's own data directory.
+
 ## 0.3.0 - 2026-12-13
 
 Written from the point of view of someone who finds this tool during an incident.
