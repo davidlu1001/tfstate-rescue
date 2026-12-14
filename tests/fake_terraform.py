@@ -5,6 +5,7 @@ Behaviour is driven by environment variables set in conftest.py.
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -16,13 +17,21 @@ def main(argv: list[str]) -> int:
         fh.write(json.dumps(argv) + "\n")
     state_list = Path(env["FAKE_STATE"])
     cmd = argv[0] if argv else ""
+    data_dir = env.get("TF_DATA_DIR", "")
+    if env.get("FAKE_ENV_LOG"):
+        with Path(env["FAKE_ENV_LOG"]).open("a") as fh:
+            fh.write(json.dumps({"cmd": " ".join(argv[:2]), "data_dir": data_dir}) + "\n")
+    # In a scratch data dir (a rehearsal) the state is a different one.
+    scratch = bool(data_dir) and bool(env.get("FAKE_SCRATCH_STATE_JSON"))
+    state_json = env["FAKE_SCRATCH_STATE_JSON"] if scratch else env["FAKE_STATE_JSON"]
+    pushed = env["FAKE_SCRATCH_PUSHED"] if scratch else env["FAKE_PUSHED"]
     if cmd == "version":
         print("Terraform v1.11.1")
     elif cmd == "state" and argv[1] == "list":
         if state_list.exists():
             print(state_list.read_text(), end="")
     elif cmd == "state" and argv[1] == "pull":
-        text = Path(env["FAKE_STATE_JSON"]).read_text()
+        text = Path(state_json).read_text()
         counter = env.get("FAKE_BUMP_SERIAL_AFTER")  # simulate someone else writing the state
         if counter:
             n = int(Path(counter).read_text()) + 1
@@ -31,7 +40,16 @@ def main(argv: list[str]) -> int:
                 text = text.replace('"serial":5', '"serial":9')
         print(text)
     elif cmd == "state" and argv[1] == "push":
-        shutil.copy(argv[-1], env["FAKE_PUSHED"])
+        shutil.copy(argv[-1], pushed)
+    elif cmd == "init":
+        # Bind the data dir to whatever backend the override file in cwd declares.
+        override = Path("tfstate_rescue_rehearsal_override.tf")
+        backend = {"type": env.get("FAKE_INIT_BACKEND", "local"), "config": {}}
+        if override.exists():
+            backend["config"]["path"] = re.search(r'path = "(.*)"', override.read_text())[1]
+        Path(data_dir).mkdir(parents=True, exist_ok=True)
+        (Path(data_dir) / "terraform.tfstate").write_text(json.dumps({"backend": backend}))
+        print("Terraform has been successfully initialized!")
     elif cmd == "import":
         addr, rid = argv[-2], argv[-1]
         if rid.startswith("FAIL"):

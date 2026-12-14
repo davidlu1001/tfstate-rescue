@@ -66,6 +66,9 @@ def doctor(ctx: typer.Context) -> None:
     names += sorted(v for v in os.environ if v.startswith("TF_VAR_"))
     t.add_row("env (names only)", ", ".join(names) or "no credential variables set")
     t.add_row("private dir", f"{s.ws.ensure()} (0700)")
+    if s.rehearsal:
+        since = s.rehearsal.marker().get("started")
+        t.add_row("rehearsal", f"active since {since}: commands work on a copy of the state")
     out.print(t)
     if backend.startswith("local"):
         err.print(

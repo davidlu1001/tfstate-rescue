@@ -6,6 +6,8 @@ a cloud resource:
     allowed : import, plan, show, version, providers schema, state list, state pull
     gated   : state push - needs a Confirmation, minted only after a backup exists
               and the operator typed "yes"
+              init - only for the scratch data directory of a rehearsal, never for the
+              stack's own data directory
     blocked : everything else (apply, destroy, state rm/mv, taint, force-unlock, ...)
 
 Commands are run as argument lists, never through a shell.
@@ -104,11 +106,16 @@ class Terraform:
     binary: str = "terraform"
     var_args: list[str] = field(default_factory=list)  # -var / -var-file, for import and plan
     cwd: Path | None = None
+    # Set during a rehearsal: Terraform then keeps its backend binding (and so its state)
+    # in this scratch directory instead of the stack's own .terraform.
+    data_dir: Path | None = None
 
     def _exec(
         self, args: Sequence[str], *, check: bool = True, timeout: float | None = None
     ) -> subprocess.CompletedProcess[str]:
         env = {**os.environ, "TF_INPUT": "0", "TF_IN_AUTOMATION": "1"}
+        if self.data_dir is not None:
+            env["TF_DATA_DIR"] = str(self.data_dir)
         try:
             result = subprocess.run(
                 [self.binary, *args],
@@ -166,6 +173,15 @@ class Terraform:
     def state_pull(self) -> dict[str, Any]:
         out = self.run(["state", "pull"]).stdout
         return json_object(out, "state") if out.strip() else {}
+
+    # --- gated: init, for a rehearsal's scratch data directory only ----------------------
+    def init_scratch(self) -> str:
+        """Bind the scratch data directory to the scratch local backend."""
+        if self.data_dir is None:
+            raise BlockedCommandError(
+                "blocked: terraform init (only a rehearsal's scratch directory is initialised)"
+            )
+        return self._exec(["init", "-input=false", "-no-color"]).stdout
 
     # --- the single gated write ------------------------------------------------------
     def state_push(self, path: Path, confirmation: Confirmation) -> None:

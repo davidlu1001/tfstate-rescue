@@ -14,6 +14,7 @@ from tfstate_rescue.commands import (  # noqa: F401 - importing registers the co
     gen,
     imports,
     preview,
+    rehearse,
     repair,
     report,
     restore,

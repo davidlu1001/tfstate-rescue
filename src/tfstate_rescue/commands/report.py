@@ -73,6 +73,13 @@ def report(ctx: typer.Context) -> None:
         )
     else:
         lines.append("- Last verify: **not run**")
+    rehearsed = sum(1 for e in events if e.get("rehearsal"))
+    if rehearsed:
+        promoted = [e["ts"] for e in of("promote")]
+        lines.append(
+            f"- Rehearsal: {rehearsed} of the recorded actions ran on a copy of the state; "
+            + (f"promoted at {promoted[-1]}" if promoted else "**not promoted**")
+        )
     lines += ["", "## Summary", ""]
     counts = [
         ["Imported", str(len(of("import")))],
@@ -81,6 +88,7 @@ def report(ctx: typer.Context) -> None:
         ["Fixes (planned values copied into state)", str(len(of("fix")))],
         ["Injected resources", str(sum(len(e.get("addresses", [])) for e in of("inject")))],
         ["Restores", str(len(of("restore")))],
+        ["Rehearsals promoted to the real backend", str(len(of("promote")))],
         ["Verify runs", str(len(verifies))],
     ]
     lines += _md_table(["Action", "Count"], counts)

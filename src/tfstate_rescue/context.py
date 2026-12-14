@@ -19,6 +19,7 @@ from rich.markup import escape
 from tfstate_rescue import __version__
 from tfstate_rescue import profiles as prof
 from tfstate_rescue.profiles import Rules
+from tfstate_rescue.rehearsal import Rehearsal
 from tfstate_rescue.secrets import SecretSourceError
 from tfstate_rescue.state import (
     resource_change,
@@ -79,6 +80,7 @@ class Settings:
     critical: list[str] = field(default_factory=list)
     state_only: list[str] = field(default_factory=list)
     skip: list[str] = field(default_factory=list)
+    rehearsal: Rehearsal | None = None  # set while the commands work on a copy of the state
 
     def rules(self, addresses: list[str]) -> Rules:
         lock = self.chdir / ".terraform.lock.hcl"
@@ -97,7 +99,9 @@ class Settings:
 
     @property
     def data_dir(self) -> Path:
-        """Terraform's working data directory (.terraform, or TF_DATA_DIR)."""
+        """Terraform's working data directory: the rehearsal's, else .terraform / TF_DATA_DIR."""
+        if self.tf.data_dir is not None:
+            return self.tf.data_dir
         return self.chdir / os.environ.get("TF_DATA_DIR", ".terraform")
 
     def require_init(self) -> None:
@@ -135,6 +139,7 @@ def record(s: Settings, action: str, **fields: Any) -> None:
         "stack": str(s.chdir.resolve()),
         "version": __version__,
         "action": action,
+        **({"rehearsal": True} if s.rehearsal else {}),
         **fields,
     }
     try:
@@ -163,10 +168,26 @@ def guarded(fn: F) -> F:
 
 
 def settings(
-    ctx: typer.Context, var_file: list[str] | None = None, var: list[str] | None = None
+    ctx: typer.Context,
+    var_file: list[str] | None = None,
+    var: list[str] | None = None,
+    *,
+    enter_rehearsal: bool = True,
 ) -> Settings:
+    """The settings of this invocation. If a rehearsal is active here, switch to its copy."""
     s = ctx.ensure_object(Settings)
     s.tf.var_args += terraform_var_args(var_file, var)
+    if enter_rehearsal:
+        rehearsal = Rehearsal.locate(s.ws.root, s.chdir)
+        rehearsal.check_consistent()
+        if rehearsal.active:
+            rehearsal.check_binding()
+            s.rehearsal = rehearsal
+            s.tf.data_dir = rehearsal.data_dir
+            err.print(
+                "[bold cyan]REHEARSAL[/] working on a copy of the state. The real backend is "
+                "not written until `tfstate-rescue promote`."
+            )
     return s
 
 

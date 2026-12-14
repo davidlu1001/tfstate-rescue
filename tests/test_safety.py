@@ -111,7 +111,15 @@ def test_exec_is_only_reached_through_allowlist_or_gate():
         for sub in ast.walk(fn)
         if isinstance(sub, ast.Attribute) and sub.attr == "_exec"
     }
-    assert users == {"run", "state_push"}
+    assert users == {"run", "state_push", "init_scratch"}
+
+
+def test_init_is_only_possible_for_a_rehearsal_scratch_directory(fake_tf, tmp_path):
+    with pytest.raises(BlockedCommandError):
+        check_allowed(["init"])
+    with pytest.raises(BlockedCommandError):
+        Terraform().init_scratch()  # no scratch data dir: this would be the real one
+    assert fake_tf.calls() == []
 
 
 def test_no_shell_anywhere():
