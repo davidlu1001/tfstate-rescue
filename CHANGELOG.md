@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-14
 
 ### Added
 - `rehearse` / `promote`: do the whole rescue on a copy of the state (a scratch local

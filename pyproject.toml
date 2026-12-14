@@ -1,6 +1,6 @@
 [project]
 name = "tfstate-rescue"
-version = "0.3.0"
+version = "0.4.0"
 description = "Recover a lost, deleted or corrupted Terraform / OpenTofu state file by importing what already exists. Read-only towards your cloud."
 readme = "README.md"
 license = "MIT"

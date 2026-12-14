@@ -430,7 +430,7 @@ $ tfstate-rescue report > rescue-report.md
 - Stack: `/srv/infra/prod`
 - Period (UTC): 2026-12-13T10:21:22+00:00 to 2026-12-13T10:21:25+00:00
 - Operators: dana@build-agent-01
-- tfstate-rescue: 0.3.0
+- tfstate-rescue: 0.4.0
 - terraform: Terraform v1.11.1
 - State now: serial 9, lineage `5f0c1c3e-aaaa-bbbb-cccc-0123456789ab`, 5 resource instance(s)
 - State sha256 (canonical JSON): `6f383db7944a90177a8534a65f07043e70729852227474d89e2fb00a731044d7`
